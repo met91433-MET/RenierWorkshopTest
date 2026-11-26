@@ -40,6 +40,7 @@ import {
   saveComponentMatrix,
   updateUserPermissions,
   deleteCustomer,
+  deleteAllCustomers,
   deleteComponentMatrix,
   saveUserProfile,
   getJobCardFormatConfig,
@@ -273,34 +274,9 @@ export default function App() {
 
     const initAndSubscribe = async () => {
       try {
-        // Clean up test jobs if they were seeded in the previous test run
-        const TEST_PURGE_KEY = 'mes_test_jobs_reverted_v1';
-        if (!localStorage.getItem(TEST_PURGE_KEY)) {
-          const testIds = ['JOB-2026-REC01', 'JOB-2026-INS02', 'JOB-2026-QUO03', 'JOB-2026-JCD04', 'JOB-2026-CLS05'];
-          for (const tid of testIds) {
-            try {
-              await deleteJob(tid);
-            } catch {
-              // ignore
-            }
-          }
-          localStorage.setItem(TEST_PURGE_KEY, 'true');
-        }
-
-        // Automatic user-requested purge of all current records of jobs
-        const PURGE_ALL_JOBS_KEY = 'mes_purge_all_current_jobs_user_request_v1';
-        if (!localStorage.getItem(PURGE_ALL_JOBS_KEY)) {
-          try {
-            console.log("Purging all current job records as requested by user...");
-            await deleteAllJobs();
-            setJobs([]);
-            localStorage.setItem(PURGE_ALL_JOBS_KEY, 'true');
-          } catch (purgeErr) {
-            console.error("Error purging all jobs on user request:", purgeErr);
-          }
-        }
+        await seedDatabaseIfEmpty();
       } catch (err) {
-        console.error("Cleanup check error:", err);
+        console.error("Database initialization error:", err);
       }
 
       // Establish real-time auto-sync listeners
@@ -555,6 +531,7 @@ export default function App() {
 
   const handleUpdateJob = async (updatedJob: Job) => {
     const previousJob = jobs.find(j => j.id === updatedJob.id);
+    setJobs(prev => prev.map(j => j.id === updatedJob.id ? updatedJob : j));
     await saveJob(updatedJob);
     const displayJobNo = updatedJob.jobCardDetails?.jobCardNumber || updatedJob.id;
 
@@ -687,6 +664,10 @@ export default function App() {
     await deleteCustomer(id);
   };
 
+  const handleDeleteAllCustomers = async () => {
+    await deleteAllCustomers();
+  };
+
   const handleSaveMachine = async (mach: Machine) => {
     await saveMachine(mach);
   };
@@ -728,15 +709,13 @@ export default function App() {
 
   const handleSaveUser = async (profile: UserProfile) => {
     await saveUserProfile(profile);
-    // Optimistically update usersList state immediately
+    // Optimistically update usersList state immediately without introducing duplicates
     setUsersList(prev => {
-      const idx = prev.findIndex(u => u.uid === profile.uid || (u.email && profile.email && u.email.toLowerCase() === profile.email.toLowerCase()));
-      if (idx >= 0) {
-        const next = [...prev];
-        next[idx] = profile;
-        return next;
-      }
-      return [...prev, profile];
+      const emailLower = (profile.email || '').toLowerCase().trim();
+      const filtered = prev.filter(
+        u => u.uid !== profile.uid && !(emailLower && u.email && u.email.toLowerCase().trim() === emailLower)
+      );
+      return [...filtered, profile];
     });
 
     // If currently logged-in user edited their own profile, update active userProfile state too
@@ -1054,8 +1033,12 @@ export default function App() {
                 <DashboardView 
                   jobs={jobs} 
                   machines={machines}
+                  customers={customers}
+                  componentsList={componentsList}
+                  customColumns={customColumns}
                   currentUser={userProfile} 
                   onSelectJob={handleSelectJobFromDashboard}
+                  onUpdateJob={handleUpdateJob}
                   onNavigateToStores={() => setActiveTab('stores')}
                   onSaveMachine={handleSaveMachine}
                 />
@@ -1167,6 +1150,7 @@ export default function App() {
                   onSaveCustomColumns={handleSaveCustomColumns}
                   onSaveCustomer={handleSaveCustomer}
                   onDeleteCustomer={handleDeleteCustomer}
+                  onDeleteAllCustomers={handleDeleteAllCustomers}
                   onSaveMachine={handleSaveMachine}
                   onDeleteMachine={handleDeleteMachine}
                   onDeleteAllMachines={handleDeleteAllMachines}

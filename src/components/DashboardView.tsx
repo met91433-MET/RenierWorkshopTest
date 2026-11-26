@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from 'react';
-import { Job, Machine, UserProfile, getPreQuoteId } from '../types';
+import { Job, Machine, UserProfile, Customer, ComponentMatrix, CustomColumn, getPreQuoteId } from '../types';
 import { 
   Clipboard, 
   Search, 
@@ -27,18 +27,24 @@ import {
   Eye,
   Printer,
   Mail,
-  BookOpen
+  BookOpen,
+  Image as ImageIcon
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import StoresDashboardView from './StoresDashboardView';
 import WorksheetDashboardView from './WorksheetDashboardView';
 import PreQuoteDocumentModal, { PreQuoteGroup } from './PreQuoteDocumentModal';
+import ReceivedJobDetailModal from './ReceivedJobDetailModal';
 
 interface DashboardViewProps {
   jobs: Job[];
   machines?: Machine[];
+  customers?: Customer[];
+  componentsList?: ComponentMatrix[];
+  customColumns?: CustomColumn[];
   currentUser: UserProfile | null;
   onSelectJob: (job: Job, targetTab: string) => void;
+  onUpdateJob?: (job: Job) => Promise<void>;
   onNavigateToStores?: () => void;
   onSaveMachine?: (machine: Machine) => Promise<void> | void;
 }
@@ -46,11 +52,28 @@ interface DashboardViewProps {
 export default function DashboardView({ 
   jobs, 
   machines = [],
+  customers = [],
+  componentsList = [],
+  customColumns = [],
   currentUser, 
   onSelectJob,
+  onUpdateJob,
   onNavigateToStores,
   onSaveMachine
 }: DashboardViewProps) {
+  // Detail & Photos Modal State for received/dashboard jobs
+  const [selectedJobForDetails, setSelectedJobForDetails] = useState<Job | null>(null);
+
+  // Keep selectedJobForDetails in sync if jobs update in background
+  useEffect(() => {
+    if (selectedJobForDetails) {
+      const freshJob = jobs.find(j => j.id === selectedJobForDetails.id);
+      if (freshJob) {
+        setSelectedJobForDetails(freshJob);
+      }
+    }
+  }, [jobs]);
+
   // Check permission access for each dashboard mode on the slider
   const canAccessIncoming = Boolean(!currentUser || currentUser.permissions?.isAdmin || currentUser.permissions?.canReceive);
   const canAccessJobCards = Boolean(!currentUser || currentUser.permissions?.isAdmin || currentUser.permissions?.canCreateJobCard);
@@ -640,6 +663,20 @@ export default function DashboardView({
           </div>
 
           {/* Jobs List / Table */}
+          {activeDashboardMode === 'incoming' && (
+            <div className="bg-amber-50/70 border-b border-amber-200/60 px-5 py-2.5 flex items-center justify-between text-xs text-amber-900">
+              <div className="flex items-center gap-2">
+                <FileText className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>
+                  <strong>Workplace Intake:</strong> Click any received job to open the popup window to enter specifications, add notes, and upload or take photos.
+                </span>
+              </div>
+              <span className="text-[11px] font-semibold text-amber-700 bg-amber-100/60 px-2 py-0.5 rounded-md border border-amber-200 hidden sm:inline-block">
+                Click row to view & edit details
+              </span>
+            </div>
+          )}
+
           {totalItems === 0 ? (
             <div className="p-12 text-center">
               <AlertCircle className="w-8 h-8 text-slate-300 mx-auto mb-3" />
@@ -824,12 +861,28 @@ export default function DashboardView({
                             break;
                         }
 
+                        const hasPhotos = Boolean(job.files && job.files.length > 0);
+
                         return (
-                          <tr key={job.id} className="hover:bg-amber-50/20 transition-colors">
+                          <tr 
+                            key={job.id} 
+                            onClick={() => setSelectedJobForDetails(job)}
+                            className="hover:bg-amber-50/40 transition-colors cursor-pointer group"
+                            title="Click to open popup window to enter/edit details and add pictures"
+                          >
                             {/* Job ID / Serial */}
                             <td className="p-4 pl-6">
-                              <div className="font-bold text-slate-800 text-sm font-display flex items-center gap-1.5">
-                                {job.id}
+                              <div className="font-bold text-slate-800 text-sm font-display flex items-center gap-2 group-hover:text-amber-700 transition-colors">
+                                <span>{job.id}</span>
+                                {hasPhotos && (
+                                  <span 
+                                    className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-800 bg-amber-100/90 px-1.5 py-0.5 rounded-md border border-amber-200"
+                                    title={`${job.files?.length} pictures uploaded`}
+                                  >
+                                    <ImageIcon className="w-3 h-3 text-amber-600" />
+                                    <span>{job.files?.length}</span>
+                                  </span>
+                                )}
                               </div>
                               <div className="text-[11px] text-slate-400 font-mono mt-0.5">SN: {job.serialNumber || 'N/A'}</div>
                             </td>
@@ -867,13 +920,36 @@ export default function DashboardView({
 
                             {/* Action */}
                             <td className="p-4 text-right pr-6">
-                              <button
-                                onClick={() => onSelectJob(job, nextActionTab)}
-                                className="inline-flex items-center gap-1.5 font-bold text-amber-700 hover:text-amber-800 bg-amber-50 hover:bg-amber-100 px-3.5 py-1.5 rounded-xl border border-amber-200 transition-all cursor-pointer shadow-2xs"
-                              >
-                                <span>{actionLabel}</span>
-                                <ArrowRight className="w-3.5 h-3.5" />
-                              </button>
+                              <div className="flex items-center justify-end gap-2">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setSelectedJobForDetails(job);
+                                  }}
+                                  className="inline-flex items-center gap-1.5 font-bold text-slate-700 hover:text-slate-900 bg-white hover:bg-slate-100 px-2.5 py-1.5 rounded-xl border border-slate-300 transition-all cursor-pointer shadow-2xs text-[11px]"
+                                  title="Open popup window to enter and add details/pictures"
+                                >
+                                  <FileText className="w-3.5 h-3.5 text-amber-600" />
+                                  <span>Details / Photos</span>
+                                  {hasPhotos && (
+                                    <span className="bg-amber-100 text-amber-800 font-extrabold px-1.5 py-0.2 rounded-full text-[10px]">
+                                      {job.files?.length}
+                                    </span>
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onSelectJob(job, nextActionTab);
+                                  }}
+                                  className="inline-flex items-center gap-1.5 font-bold text-amber-700 hover:text-amber-800 bg-amber-50 hover:bg-amber-100 px-3 py-1.5 rounded-xl border border-amber-200 transition-all cursor-pointer shadow-2xs text-[11px]"
+                                >
+                                  <span>{actionLabel}</span>
+                                  <ArrowRight className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
                             </td>
                           </tr>
                         );
@@ -886,9 +962,15 @@ export default function DashboardView({
                         const cost = job.preQuoteDetails?.totalCost || 0;
 
                         const isClosed = job.status === 'Closed';
+                        const hasPhotos = Boolean(job.files && job.files.length > 0);
 
                         return (
-                          <tr key={job.id} className="hover:bg-emerald-50/20 transition-colors">
+                          <tr 
+                            key={job.id} 
+                            onClick={() => setSelectedJobForDetails(job)}
+                            className="hover:bg-emerald-50/20 transition-colors cursor-pointer group"
+                            title="Click to view/edit details and pictures"
+                          >
                             {/* Job Card # & Job ID */}
                             <td className="p-4 pl-6">
                               <div className="flex items-center gap-1.5">
@@ -896,6 +978,15 @@ export default function DashboardView({
                                   {jcNumber}
                                 </span>
                                 <span className="font-bold text-slate-500 text-xs">({job.id})</span>
+                                {hasPhotos && (
+                                  <span 
+                                    className="inline-flex items-center gap-0.5 text-[10px] font-bold text-emerald-800 bg-emerald-50 px-1.5 py-0.5 rounded-md border border-emerald-200"
+                                    title={`${job.files?.length} pictures uploaded`}
+                                  >
+                                    <ImageIcon className="w-3 h-3 text-emerald-600" />
+                                    <span>{job.files?.length}</span>
+                                  </span>
+                                )}
                               </div>
                               <p className="text-[10px] text-slate-400 mt-1 font-mono">Created: {job.jobCardDetails?.jobCardCreatedAt?.slice(0, 10) || job.dateReceived}</p>
                             </td>
@@ -950,13 +1041,31 @@ export default function DashboardView({
 
                             {/* Action */}
                             <td className="p-4 text-right pr-6">
-                              <button
-                                onClick={() => onSelectJob(job, 'jobcard')}
-                                className="inline-flex items-center gap-1.5 font-bold text-slate-800 hover:text-black bg-slate-100 hover:bg-slate-200 px-3.5 py-1.5 rounded-xl border border-slate-300 transition-all cursor-pointer shadow-2xs"
-                              >
-                                <span>Manage Card</span>
-                                <ArrowRight className="w-3.5 h-3.5 text-slate-600" />
-                              </button>
+                              <div className="flex items-center justify-end gap-2">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setSelectedJobForDetails(job);
+                                  }}
+                                  className="inline-flex items-center gap-1.5 font-bold text-slate-700 hover:text-slate-900 bg-white hover:bg-slate-100 px-2.5 py-1.5 rounded-xl border border-slate-300 transition-all cursor-pointer shadow-2xs text-[11px]"
+                                  title="View/edit details and pictures"
+                                >
+                                  <FileText className="w-3.5 h-3.5 text-slate-600" />
+                                  <span>Details</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onSelectJob(job, 'jobcard');
+                                  }}
+                                  className="inline-flex items-center gap-1.5 font-bold text-slate-800 hover:text-black bg-slate-100 hover:bg-slate-200 px-3.5 py-1.5 rounded-xl border border-slate-300 transition-all cursor-pointer shadow-2xs text-[11px]"
+                                >
+                                  <span>Manage Card</span>
+                                  <ArrowRight className="w-3.5 h-3.5 text-slate-600" />
+                                </button>
+                              </div>
                             </td>
                           </tr>
                         );
@@ -1076,6 +1185,29 @@ export default function DashboardView({
           group={selectedPreQuoteGroupForDoc}
           initialMode={docModalInitialMode}
           onClose={() => setSelectedPreQuoteGroupForDoc(null)}
+        />
+      )}
+
+      {/* Received/Overview Job Quick Details & Pictures Popup Modal */}
+      {selectedJobForDetails && (
+        <ReceivedJobDetailModal
+          isOpen={Boolean(selectedJobForDetails)}
+          job={selectedJobForDetails}
+          onClose={() => setSelectedJobForDetails(null)}
+          onSaveJob={async (updatedJob) => {
+            if (onUpdateJob) {
+              await onUpdateJob(updatedJob);
+            }
+            setSelectedJobForDetails(updatedJob);
+          }}
+          onNavigateToStage={(stageTab, j) => {
+            setSelectedJobForDetails(null);
+            onSelectJob(j, stageTab);
+          }}
+          customers={customers}
+          componentsList={componentsList}
+          customColumns={customColumns}
+          currentUser={currentUser}
         />
       )}
     </div>

@@ -102,6 +102,20 @@ export function openInNewWindow({ elementId = 'printable-jobcard-doc', documentT
               break-after: page;
               page: landscape-page;
             }
+            .print-page-turned {
+              width: 210mm !important;
+              height: 297mm !important;
+              min-height: 297mm !important;
+              max-height: 297mm !important;
+              padding: 0 !important;
+              margin: 0 !important;
+              page-break-after: avoid;
+              break-after: page;
+              overflow: hidden !important;
+              position: relative !important;
+              background: white !important;
+              box-sizing: border-box !important;
+            }
             .page-break {
               page-break-after: always;
               break-after: page;
@@ -110,12 +124,15 @@ export function openInNewWindow({ elementId = 'printable-jobcard-doc', documentT
         </style>
       </head>
       <body>
-        <div class="no-print" style="max-width: 210mm; margin: 0 auto 20px auto; background: #ffffff; padding: 16px 24px; border-radius: 16px; border: 1px solid #e2e8f0; box-shadow: 0 4px 12px rgba(0,0,0,0.05); display: flex; justify-content: space-between; align-items: center; font-family: sans-serif;">
+        <div class="no-print" style="max-width: 210mm; margin: 0 auto 20px auto; background: #ffffff; padding: 16px 24px; border-radius: 16px; border: 1px solid #e2e8f0; box-shadow: 0 4px 12px rgba(0,0,0,0.05); display: flex; justify-content: space-between; align-items: center; font-family: sans-serif; gap: 12px; flex-wrap: wrap;">
           <div>
             <div style="font-weight: 700; font-size: 16px; color: #0f172a; margin-bottom: 2px;">${documentTitle}</div>
-            <div style="font-size: 13px; color: #64748b;">Click "Save as PDF / Print" to download or save this document to your device.</div>
+            <div style="font-size: 13px; color: #64748b;">Back side (machining log) formatted to fit A4 paper without cutting off columns.</div>
           </div>
-          <div style="display: flex; gap: 10px;">
+          <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+            <button onclick="toggleBackPageTurn()" style="background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; padding: 10px 14px; border-radius: 10px; font-weight: 700; font-size: 13px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;">
+              🔄 Turn Back Side
+            </button>
             <button onclick="window.print()" style="background: #059669; color: #ffffff; border: none; padding: 10px 20px; border-radius: 10px; font-weight: 700; font-size: 13px; cursor: pointer; display: inline-flex; align-items: center; gap: 8px; box-shadow: 0 2px 4px rgba(5,150,105,0.2);">
               🖨️ Save as PDF / Print
             </button>
@@ -128,6 +145,37 @@ export function openInNewWindow({ elementId = 'printable-jobcard-doc', documentT
           ${clone.outerHTML}
         </div>
         <script>
+          function toggleBackPageTurn() {
+            const container = document.querySelector('.document-container');
+            if (!container) return;
+            const turned = container.querySelector('.print-page-turned');
+            const landscape = container.querySelector('.print-page-landscape');
+            if (turned) {
+              turned.classList.remove('print-page-turned');
+              turned.classList.add('print-page-landscape');
+              const inner = turned.querySelector('.turned-page-inner');
+              if (inner) {
+                inner.style.position = 'static';
+                inner.style.transform = 'none';
+                inner.style.width = '100%';
+                inner.style.height = '100%';
+              }
+            } else if (landscape) {
+              landscape.classList.remove('print-page-landscape');
+              landscape.classList.add('print-page-turned');
+              const inner = landscape.querySelector('.turned-page-inner');
+              if (inner) {
+                inner.style.position = 'absolute';
+                inner.style.top = '0';
+                inner.style.left = '0';
+                inner.style.width = '297mm';
+                inner.style.height = '210mm';
+                inner.style.transformOrigin = '0 0';
+                inner.style.transform = 'translate(210mm, 0) rotate(90deg)';
+              }
+            }
+          }
+
           window.onload = function() {
             setTimeout(function() {
               window.print();

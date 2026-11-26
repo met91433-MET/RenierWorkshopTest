@@ -415,8 +415,8 @@ export default function WorksheetReportsView({
       } else if (activeGroupBy === 'customer') {
         if (jobObj && jobObj.customerName) {
           groupKey = jobObj.customerName.trim();
-          title = jobObj.customerName;
-          subtitle = `${jobObj.customerBranch ? `Branch: ${jobObj.customerBranch}` : 'Corporate Customer'}`;
+          const cCode = jobObj.customerCode || jobObj.customerBranch;
+          subtitle = `${cCode ? `Code: ${cCode}` : 'Customer'}`;
         } else {
           groupKey = 'Unassigned / Direct Workshop';
           title = 'Unassigned / Internal Workshop';

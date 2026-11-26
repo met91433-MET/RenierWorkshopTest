@@ -24,6 +24,7 @@ export interface UserProfile {
 export interface Customer {
   id: string;
   name: string;
+  code?: string;
   contactPerson?: string;
   email?: string;
   phone?: string;
@@ -270,6 +271,7 @@ export interface Job {
   deliveryNoteNumber: string;
   customerId: string;
   customerName: string;
+  customerCode?: string;
   customerBranch?: string;
   customerOrderNo?: string;
   purchaseOrderNumber?: string;
@@ -281,6 +283,7 @@ export interface Job {
   partDescription?: string;
   qty?: number;
   status: 'Received' | 'Inspected' | 'PreQuoted' | 'JobCardCreated' | 'Closed';
+  isManualComponent?: boolean;
   customFields?: { [columnId: string]: string | number | boolean };
   files?: JobFile[];
   dateReceived: string;
@@ -291,6 +294,16 @@ export interface Job {
   closingDetails?: JobClosingDetails;
   createdAt: string;
   updatedAt: string;
+}
+
+export function isJobManualComponent(job: Job | null | undefined, componentsList?: ComponentMatrix[]): boolean {
+  if (!job) return false;
+  if (job.isManualComponent) return true;
+  if (!componentsList || componentsList.length === 0) return false;
+  const match = componentsList.find(c => c.id === job.componentType || c.name === job.componentType);
+  if (!match) return true;
+  if (job.modelName && !match.models.includes(job.modelName)) return true;
+  return false;
 }
 
 export interface CustomColumn {
@@ -363,6 +376,10 @@ export interface JobCardFormatConfig {
   showApprovalSignature: boolean;
   showDueDate: boolean;
 
+  // Print & Orientation customization
+  turnBackPageForA4Print: boolean;
+  backPageTurnDirection?: 'clockwise' | 'counter-clockwise';
+
   labels: JobCardFormatLabels;
   sections: JobCardSectionConfig[];
   footerNotePage1: string;
@@ -395,6 +412,8 @@ export const DEFAULT_JOB_CARD_FORMAT: JobCardFormatConfig = {
   showOutsourcingTable: true,
   showApprovalSignature: true,
   showDueDate: true,
+  turnBackPageForA4Print: true,
+  backPageTurnDirection: 'clockwise',
   labels: {
     orderNumber: "Order #",
     yourRef: "Your Ref. 1",

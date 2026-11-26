@@ -53,7 +53,7 @@ export default function PreQuoteDocumentModal({
   return (
     <div className="fixed inset-0 bg-slate-900/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6 z-50 animate-fade-in overflow-y-auto">
       {/* Container card */}
-      <div className="bg-slate-100 rounded-3xl border border-slate-300 shadow-2xl w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden text-left my-auto">
+      <div className="bg-slate-100 rounded-3xl border border-slate-300 shadow-2xl w-[920px] h-[820px] max-w-[95vw] max-h-[92vh] flex flex-col overflow-hidden text-left my-auto">
         
         {/* Modal Header & Navigation Bar */}
         <div className="bg-slate-900 text-white p-4 sm:px-6 sm:py-4 flex flex-wrap items-center justify-between gap-3 shrink-0 print:hidden">
@@ -87,7 +87,7 @@ export default function PreQuoteDocumentModal({
         </div>
 
         {/* DOCUMENT PREVIEW CONTAINER */}
-        <div className="flex-1 overflow-y-auto p-4 sm:p-8 bg-slate-200/70">
+        <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-8 bg-slate-200/70">
           
           {/* Pure Printable Paper Document */}
           <div 
@@ -173,7 +173,7 @@ export default function PreQuoteDocumentModal({
                 formattedDateDigits = `${dd.padStart(2, '0')} - ${mm.padStart(2, '0')} - ${yyyy}`;
               }
 
-              const customerBranch = group.jobs.find(j => j.customerBranch)?.customerBranch || 'N/A';
+              const customerCode = group.jobs.find(j => j.customerCode || j.customerBranch)?.customerCode || group.jobs.find(j => j.customerBranch)?.customerBranch || '—';
               const customerOrderNo = group.jobs.map(j => j.customerOrderNo || j.purchaseOrderNumber || j.jobCardDetails?.orderNumber).filter(Boolean).join(', ') || 'N/A';
               const modelsText = group.jobs.map(j => j.modelName).filter(Boolean).join(', ') || 'N/A';
               const partNosText = group.jobs.map(j => j.partNumber || j.serialNumber).filter(Boolean).join(', ') || 'N/A';
@@ -212,8 +212,8 @@ export default function PreQuoteDocumentModal({
                           <strong className="text-slate-900 font-bold">{group.customerName}</strong>
                         </td>
                         <td className="p-1.5">
-                          <span className="font-semibold text-slate-500">Customer Branch:</span>{' '}
-                          <span className="text-slate-800">{customerBranch}</span>
+                          <span className="font-semibold text-slate-500">Customer Code:</span>{' '}
+                          <span className="text-slate-800">{customerCode}</span>
                         </td>
                       </tr>
                       <tr>

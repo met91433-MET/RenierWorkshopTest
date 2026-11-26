@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Job, ComponentMatrix, JobQuoteStep, getPreQuoteId } from '../types';
+import { Job, ComponentMatrix, JobQuoteStep, getPreQuoteId, isJobManualComponent } from '../types';
 import { 
   Calculator, 
   Search, 
@@ -18,7 +18,8 @@ import {
   Layers,
   Check,
   Clock,
-  X
+  X,
+  Wrench
 } from 'lucide-react';
 
 interface PreQuoteViewProps {
@@ -73,6 +74,11 @@ export default function PreQuoteView({
   const [customStepName, setCustomStepName] = useState('');
   const [customStepPrice, setCustomStepPrice] = useState<number | ''>('');
   const [customStepQty, setCustomStepQty] = useState<number>(1);
+
+  // Inputs for adding steps & prices manually to manual/unlisted components
+  const [manualStepName, setManualStepName] = useState('');
+  const [manualStepPrice, setManualStepPrice] = useState<number | ''>('');
+  const [manualStepQty, setManualStepQty] = useState<number>(1);
 
   // Grouping logic for the sidebar
   const getDeliveryGroups = () => {
@@ -163,12 +169,20 @@ export default function PreQuoteView({
     );
   });
 
+  // Check if current active job was signed/entered manually
+  const isSelectedJobManual = isJobManualComponent(selectedJobForMatrix, componentsList);
+
   // Get pricing matrix for the job currently selected as the active matrix source
   const [selectedMatrixId, setSelectedMatrixId] = useState<string>('');
 
   const findMatrixForJob = (job: Job | null): ComponentMatrix | undefined => {
     if (!componentsList || componentsList.length === 0) return undefined;
-    if (!job) return componentsList[0];
+    if (!job) return undefined;
+
+    // If component is signed or entered manually, do NOT link a pricing matrix to it
+    if (isJobManualComponent(job, componentsList)) {
+      return undefined;
+    }
 
     const targetType = (job.componentType || '').trim();
     const targetModel = (job.modelName || '').trim();
@@ -198,13 +212,15 @@ export default function PreQuoteView({
       if (matched) return matched;
     }
 
-    // 4. Fallback to first available pricing matrix
+    // Fallback to first available pricing matrix only for standard catalog components
     return componentsList[0];
   };
 
-  const activeMatrix = selectedMatrixId 
-    ? componentsList.find(c => c.id === selectedMatrixId) || findMatrixForJob(selectedJobForMatrix)
-    : findMatrixForJob(selectedJobForMatrix);
+  const activeMatrix = isSelectedJobManual
+    ? undefined
+    : (selectedMatrixId 
+        ? componentsList.find(c => c.id === selectedMatrixId) || findMatrixForJob(selectedJobForMatrix)
+        : findMatrixForJob(selectedJobForMatrix));
 
   // Helper to safely extract step price for a specific modelName
   const getStepPrice = (stepObj: { stepName: string; prices: Record<string, number> } | undefined, modelName: string): number => {
@@ -233,10 +249,13 @@ export default function PreQuoteView({
     return typeof firstVal === 'number' ? firstVal : 0;
   };
 
-  // Reset selected matrix override when selected job changes
+  // Reset selected matrix override and manual inputs when selected job changes
   useEffect(() => {
     setSelectedMatrixId('');
     setSelectedPredefinedStep('');
+    setManualStepName('');
+    setManualStepPrice('');
+    setManualStepQty(1);
   }, [selectedJobForMatrix]);
 
   // Sync selected job for matrix helper when group changes
@@ -261,6 +280,9 @@ export default function PreQuoteView({
     setSelectedPredefinedStep('');
     setCustomStepName('');
     setCustomStepPrice('');
+    setManualStepName('');
+    setManualStepPrice('');
+    setManualStepQty(1);
   };
 
   const handleLinkJob = (jobToLink: Job) => {
@@ -283,7 +305,7 @@ export default function PreQuoteView({
 
   // Add a step from the predefined pricing table
   const addPredefinedStep = () => {
-    if (!selectedJobForMatrix || !activeMatrix || !selectedPredefinedStep) return;
+    if (!selectedJobForMatrix || !selectedPredefinedStep) return;
 
     const fullStepName = `${selectedJobForMatrix.id} - ${selectedPredefinedStep}`;
 
@@ -293,14 +315,15 @@ export default function PreQuoteView({
       return;
     }
 
-    const stepObj = activeMatrix.steps.find(s => s.stepName === selectedPredefinedStep);
-    if (!stepObj) return;
-
-    const price = getStepPrice(stepObj, selectedJobForMatrix.modelName);
+    let calculatedPrice = 0;
+    if (activeMatrix) {
+      const stepObj = activeMatrix.steps.find(s => s.stepName === selectedPredefinedStep);
+      calculatedPrice = stepObj ? getStepPrice(stepObj, selectedJobForMatrix.modelName) : 0;
+    }
 
     setQuoteSteps(prev => [
       ...prev,
-      { stepName: fullStepName, price, quantity: Math.max(1, predefinedStepQty || 1), isCustom: false }
+      { stepName: fullStepName, price: calculatedPrice, quantity: Math.max(1, predefinedStepQty || 1) }
     ]);
     setSelectedPredefinedStep('');
     setPredefinedStepQty(1);
@@ -308,7 +331,12 @@ export default function PreQuoteView({
 
   // Add a fully custom step
   const addCustomStep = () => {
-    if (!selectedJobForMatrix || !customStepName.trim() || customStepPrice === '') return;
+    if (!selectedJobForMatrix || !customStepName.trim() || customStepPrice === '') {
+      if (customStepPrice === '') {
+        alert("Please enter a manual price for this custom step.");
+      }
+      return;
+    }
 
     const fullStepName = `${selectedJobForMatrix.id} - ${customStepName.trim()}`;
 
@@ -324,6 +352,37 @@ export default function PreQuoteView({
     setCustomStepName('');
     setCustomStepPrice('');
     setCustomStepQty(1);
+  };
+
+  // Add a repair step and manual price for manual / unlisted components
+  const addManualStep = () => {
+    if (!selectedJobForMatrix || !manualStepName.trim()) {
+      alert("Please enter a step description.");
+      return;
+    }
+
+    const fullStepName = `${selectedJobForMatrix.id} - ${manualStepName.trim()}`;
+
+    if (quoteSteps.some(s => s.stepName.toLowerCase() === fullStepName.toLowerCase())) {
+      alert("A step with this name has already been added to the quote.");
+      return;
+    }
+
+    const price = typeof manualStepPrice === 'number' && !isNaN(manualStepPrice) ? manualStepPrice : 0;
+
+    setQuoteSteps(prev => [
+      ...prev,
+      {
+        stepName: fullStepName,
+        price,
+        quantity: Math.max(1, manualStepQty || 1),
+        isCustom: true
+      }
+    ]);
+
+    setManualStepName('');
+    setManualStepPrice('');
+    setManualStepQty(1);
   };
 
   const removeStep = (idx: number) => {
@@ -393,11 +452,11 @@ export default function PreQuoteView({
   };
 
   // Predefined steps available for current active matrix source
-  const availablePredefinedSteps = activeMatrix
-    ? activeMatrix.steps
-        .map(s => s.stepName)
-        .filter(name => selectedJobForMatrix ? !quoteSteps.some(qs => qs.stepName === `${selectedJobForMatrix.id} - ${name}`) : true)
-    : [];
+  const availablePredefinedSteps = (
+    activeMatrix
+      ? activeMatrix.steps.map(s => s.stepName)
+      : []
+  ).filter(name => selectedJobForMatrix ? !quoteSteps.some(qs => qs.stepName === `${selectedJobForMatrix.id} - ${name}`) : true);
 
   return (
     <div className="space-y-6" id="prequote-view-root">
@@ -714,24 +773,34 @@ export default function PreQuoteView({
                   {/* Selector for which component's matrix to view */}
                   <div className="space-y-2 text-left">
                     <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider">
-                      Active Pricing Matrix Source
+                      Active Component Scope
                     </label>
                     <div className="flex flex-wrap gap-2">
-                      {selectedGroupJobs.map(job => (
-                        <button
-                          key={job.id}
-                          type="button"
-                          onClick={() => setSelectedJobForMatrix(job)}
-                          className={`px-3 py-1.5 rounded-lg border text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
-                            selectedJobForMatrix?.id === job.id
-                              ? 'bg-purple-600 text-white border-purple-600 shadow-sm'
-                              : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                          }`}
-                        >
-                          <span className={`w-2.5 h-2.5 rounded-full ${selectedJobForMatrix?.id === job.id ? 'bg-white' : 'bg-purple-500'}`}></span>
-                          {job.id} ({job.modelName})
-                        </button>
-                      ))}
+                      {selectedGroupJobs.map(job => {
+                        const isJobManual = isJobManualComponent(job, componentsList);
+                        return (
+                          <button
+                            key={job.id}
+                            type="button"
+                            onClick={() => setSelectedJobForMatrix(job)}
+                            className={`px-3 py-1.5 rounded-lg border text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
+                              selectedJobForMatrix?.id === job.id
+                                ? 'bg-purple-600 text-white border-purple-600 shadow-sm'
+                                : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                            }`}
+                          >
+                            <span className={`w-2.5 h-2.5 rounded-full ${selectedJobForMatrix?.id === job.id ? 'bg-white' : 'bg-purple-500'}`}></span>
+                            {job.id} ({job.modelName})
+                            {isJobManual && (
+                              <span className={`text-[9px] px-1.5 py-0.2 rounded font-extrabold uppercase ${
+                                selectedJobForMatrix?.id === job.id ? 'bg-amber-400 text-amber-950' : 'bg-amber-100 text-amber-800'
+                              }`}>
+                                Manual
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
                     </div>
                     {selectedJobForMatrix && (
                       <div className="p-3 bg-amber-50/90 border border-amber-200/80 rounded-xl flex items-start gap-2.5 text-left text-xs mt-2 shadow-2xs">
@@ -765,115 +834,218 @@ export default function PreQuoteView({
                     )}
                   </div>
 
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
-                    {/* Predefined Steps add */}
-                    <div className="space-y-2 text-left">
-                      <div className="flex items-center justify-between gap-2">
-                        <label className="block text-xs font-bold text-slate-600 uppercase tracking-wider">
-                          Add Step from Matrix {activeMatrix ? `(${activeMatrix.name || activeMatrix.id})` : ''}
-                        </label>
-                        {componentsList.length > 1 && (
-                          <select
-                            value={selectedMatrixId || activeMatrix?.id || ''}
-                            onChange={(e) => setSelectedMatrixId(e.target.value)}
-                            className="text-[11px] font-bold text-purple-700 bg-purple-50 border border-purple-200 rounded-lg px-2 py-0.5 focus:outline-hidden shrink-0 max-w-[150px] truncate"
-                            title="Switch Matrix Source"
+                  {isSelectedJobManual ? (
+                    /* Manual Component: No pricing matrix linked, prequoter adds steps and prices manually */
+                    <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-4 text-left space-y-3.5">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs font-bold text-amber-900 uppercase tracking-wider flex items-center gap-1.5">
+                              <Wrench className="w-3.5 h-3.5 text-amber-700" />
+                              Manual Component Quoting
+                            </span>
+                            <span className="text-[10px] font-bold text-amber-800 bg-amber-100 border border-amber-200 px-2 py-0.5 rounded-md">
+                              No Matrix Linked
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-amber-800 mt-0.5">
+                            This component was signed manually. Add repair steps and manual pricing below.
+                          </p>
+                        </div>
+                      </div>
+
+                      {/* Quick workshop suggestions */}
+                      <div className="space-y-1.5">
+                        <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">
+                          Quick-Select Common Workshop Steps:
+                        </span>
+                        <div className="flex flex-wrap gap-1.5">
+                          {[
+                            'Strip & Assess',
+                            'Clean & Degrease',
+                            'Crack Test & Measure',
+                            'Machining / Turning',
+                            'Boring / Grinding',
+                            'Weld & Re-Machine',
+                            'Assemble & Fit',
+                            'Final Test & Quality Check'
+                          ].map(suggestion => (
+                            <button
+                              key={suggestion}
+                              type="button"
+                              onClick={() => setManualStepName(suggestion)}
+                              className="text-[11px] font-semibold bg-white hover:bg-amber-100/70 text-slate-700 hover:text-amber-900 border border-slate-200 hover:border-amber-300 rounded-lg px-2.5 py-1 transition-all cursor-pointer shadow-2xs"
+                            >
+                              + {suggestion}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {/* Inputs: Step Name, Price (R), Qty, Add button */}
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end pt-1">
+                        <div className="sm:col-span-6 space-y-1">
+                          <label className="block text-[11px] font-bold text-slate-600">Step Description *</label>
+                          <input
+                            type="text"
+                            placeholder="e.g. Strip & Assess, Cylinder Honing..."
+                            value={manualStepName}
+                            onChange={(e) => setManualStepName(e.target.value)}
+                            className="w-full bg-white border border-slate-300 focus:border-amber-500 rounded-xl px-3.5 py-2 text-xs font-medium focus:outline-hidden text-slate-800"
+                          />
+                        </div>
+
+                        <div className="sm:col-span-3 space-y-1">
+                          <label className="block text-[11px] font-bold text-slate-600">Price (R)</label>
+                          <div className="flex items-center gap-1.5 bg-white border border-slate-300 focus-within:border-amber-500 rounded-xl px-3 py-2">
+                            <span className="text-xs font-bold text-slate-400">R</span>
+                            <input
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              placeholder="0.00"
+                              value={manualStepPrice}
+                              onChange={(e) => setManualStepPrice(e.target.value === '' ? '' : Number(e.target.value))}
+                              className="w-full bg-transparent text-xs font-bold text-slate-800 focus:outline-hidden"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="sm:col-span-1 space-y-1">
+                          <label className="block text-[11px] font-bold text-slate-600">Qty</label>
+                          <input
+                            type="number"
+                            min="1"
+                            value={manualStepQty}
+                            onChange={(e) => setManualStepQty(Math.max(1, Number(e.target.value)))}
+                            className="w-full bg-white border border-slate-300 focus:border-amber-500 rounded-xl px-2 py-2 text-xs font-bold text-center focus:outline-hidden text-slate-800"
+                          />
+                        </div>
+
+                        <div className="sm:col-span-2">
+                          <button
+                            type="button"
+                            onClick={addManualStep}
+                            disabled={!manualStepName.trim()}
+                            className="w-full h-[38px] bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white font-bold rounded-xl px-3 py-2 text-xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer shadow-sm"
                           >
-                            {componentsList.map(m => (
-                              <option key={m.id} value={m.id}>Matrix: {m.name || m.id}</option>
-                            ))}
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>Add Step</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
+                      {/* Predefined Steps add */}
+                      <div className="space-y-2 text-left">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="block text-xs font-bold text-slate-600 uppercase tracking-wider">
+                            Add Step from Matrix {activeMatrix ? `(${activeMatrix.name || activeMatrix.id})` : ''}
+                          </label>
+                          {componentsList.length > 1 && (
+                            <select
+                              value={selectedMatrixId || activeMatrix?.id || ''}
+                              onChange={(e) => setSelectedMatrixId(e.target.value)}
+                              className="text-[11px] font-bold text-purple-700 bg-purple-50 border border-purple-200 rounded-lg px-2 py-0.5 focus:outline-hidden shrink-0 max-w-[150px] truncate"
+                              title="Switch Matrix Source"
+                            >
+                              {componentsList.map(m => (
+                                <option key={m.id} value={m.id}>Matrix: {m.name || m.id}</option>
+                              ))}
+                            </select>
+                          )}
+                        </div>
+                        <div className="flex gap-2 items-center">
+                          <select
+                            value={selectedPredefinedStep}
+                            onChange={(e) => setSelectedPredefinedStep(e.target.value)}
+                            className="flex-1 min-w-0 bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs focus:outline-hidden font-medium truncate"
+                          >
+                            <option value="">-- Choose step from matrix --</option>
+                            {availablePredefinedSteps.map((name, idx) => {
+                              const originalStep = activeMatrix?.steps.find(s => s.stepName === name);
+                              const price = selectedJobForMatrix && originalStep ? getStepPrice(originalStep, selectedJobForMatrix.modelName) : null;
+                              return (
+                                <option key={`${name}-${idx}`} value={name}>
+                                  {name} {price !== null ? `(R${price})` : ''}
+                                </option>
+                              );
+                            })}
+                            {availablePredefinedSteps.length === 0 && (
+                              <option value="" disabled>All workshop steps already added</option>
+                            )}
                           </select>
+                          <div className="flex items-center gap-1 bg-white border border-slate-200 rounded-xl px-2 py-1 shrink-0" title="Quantity (Default 1)">
+                            <span className="text-[10px] font-bold text-slate-400 uppercase">Qty</span>
+                            <input
+                              type="number"
+                              min="1"
+                              value={predefinedStepQty}
+                              onChange={(e) => setPredefinedStepQty(Math.max(1, Number(e.target.value)))}
+                              className="w-12 bg-transparent text-xs text-slate-800 font-bold text-center focus:outline-hidden"
+                            />
+                          </div>
+                          <button
+                            type="button"
+                            onClick={addPredefinedStep}
+                            disabled={!selectedPredefinedStep}
+                            className="shrink-0 whitespace-nowrap min-w-[75px] h-[36px] bg-purple-600 hover:bg-purple-700 disabled:opacity-55 text-white rounded-xl px-4 py-2 text-xs font-bold transition-colors flex items-center justify-center gap-1 cursor-pointer shadow-2xs"
+                          >
+                            <Plus className="w-3.5 h-3.5 shrink-0" />
+                            <span>Add</span>
+                          </button>
+                        </div>
+                        {!activeMatrix && selectedJobForMatrix && (
+                          <p className="text-[10px] text-red-500 font-semibold mt-1">
+                            * Pricing matrix was not found for component {selectedJobForMatrix.componentType}. Please define it in Admin Center.
+                          </p>
                         )}
                       </div>
-                      <div className="flex gap-2 items-center">
-                        <select
-                          value={selectedPredefinedStep}
-                          onChange={(e) => setSelectedPredefinedStep(e.target.value)}
-                          className="flex-1 min-w-0 w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs focus:outline-hidden font-medium truncate"
-                        >
-                          <option value="">-- Choose step from matrix --</option>
-                          {availablePredefinedSteps.map((name, idx) => {
-                            const originalStep = activeMatrix?.steps.find(s => s.stepName === name);
-                            const price = selectedJobForMatrix && originalStep ? getStepPrice(originalStep, selectedJobForMatrix.modelName) : 0;
-                            return (
-                              <option key={`${name}-${idx}`} value={name}>
-                                {name} (R{price})
-                              </option>
-                            );
-                          })}
-                          {availablePredefinedSteps.length === 0 && (
-                            <option value="" disabled>All matrix steps already added</option>
-                          )}
-                        </select>
-                        <div className="flex items-center gap-1 bg-white border border-slate-200 rounded-xl px-2 py-1 shrink-0" title="Quantity (Default 1)">
-                          <span className="text-[10px] font-bold text-slate-400 uppercase">Qty</span>
-                          <input
-                            type="number"
-                            min="1"
-                            value={predefinedStepQty}
-                            onChange={(e) => setPredefinedStepQty(Math.max(1, Number(e.target.value)))}
-                            className="w-12 bg-transparent text-xs text-slate-800 font-bold text-center focus:outline-hidden"
-                          />
-                        </div>
-                        <button
-                          type="button"
-                          onClick={addPredefinedStep}
-                          disabled={!selectedPredefinedStep}
-                          className="shrink-0 whitespace-nowrap min-w-[75px] h-[36px] bg-purple-600 hover:bg-purple-700 disabled:opacity-55 text-white rounded-xl px-4 py-2 text-xs font-bold transition-colors flex items-center justify-center gap-1 cursor-pointer shadow-2xs"
-                        >
-                          <Plus className="w-3.5 h-3.5 shrink-0" />
-                          <span>Add</span>
-                        </button>
-                      </div>
-                      {!activeMatrix && selectedJobForMatrix && (
-                        <p className="text-[10px] text-red-500 font-semibold mt-1">
-                          * Pricing matrix was not found for component {selectedJobForMatrix.componentType}. Please define it in Admin Center.
-                        </p>
-                      )}
-                    </div>
 
-                    {/* Custom steps add */}
-                    <div className="space-y-2 text-left">
-                      <label className="block text-xs font-bold text-slate-600 uppercase tracking-wider">
-                        Add Custom / Manual Step
-                      </label>
-                      <div className="flex gap-2 items-center">
-                        <input
-                          type="text"
-                          placeholder="Step description (e.g. Specialized Boring)"
-                          value={customStepName}
-                          onChange={(e) => setCustomStepName(e.target.value)}
-                          className="flex-1 min-w-0 bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs focus:outline-hidden"
-                        />
-                        <input
-                          type="number"
-                          placeholder="Price"
-                          value={customStepPrice}
-                          onChange={(e) => setCustomStepPrice(e.target.value === '' ? '' : Number(e.target.value))}
-                          className="w-20 shrink-0 bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs focus:outline-hidden"
-                        />
-                        <div className="flex items-center gap-1 bg-white border border-slate-200 rounded-xl px-2 py-1 shrink-0" title="Quantity (Default 1)">
-                          <span className="text-[10px] font-bold text-slate-400 uppercase">Qty</span>
+                      {/* Custom steps add */}
+                      <div className="space-y-2 text-left">
+                        <label className="block text-xs font-bold text-slate-600 uppercase tracking-wider">
+                          Add Custom Step
+                        </label>
+                        <div className="flex gap-2 items-center">
+                          <input
+                            type="text"
+                            placeholder="Step description (e.g. Specialized Boring)"
+                            value={customStepName}
+                            onChange={(e) => setCustomStepName(e.target.value)}
+                            className="flex-1 min-w-0 bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs focus:outline-hidden"
+                          />
                           <input
                             type="number"
-                            min="1"
-                            value={customStepQty}
-                            onChange={(e) => setCustomStepQty(Math.max(1, Number(e.target.value)))}
-                            className="w-12 bg-transparent text-xs text-slate-800 font-bold text-center focus:outline-hidden"
+                            placeholder="Price"
+                            value={customStepPrice}
+                            onChange={(e) => setCustomStepPrice(e.target.value === '' ? '' : Number(e.target.value))}
+                            className="w-20 shrink-0 bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs focus:outline-hidden"
                           />
+                          <div className="flex items-center gap-1 bg-white border border-slate-200 rounded-xl px-2 py-1 shrink-0" title="Quantity (Default 1)">
+                            <span className="text-[10px] font-bold text-slate-400 uppercase">Qty</span>
+                            <input
+                              type="number"
+                              min="1"
+                              value={customStepQty}
+                              onChange={(e) => setCustomStepQty(Math.max(1, Number(e.target.value)))}
+                              className="w-12 bg-transparent text-xs text-slate-800 font-bold text-center focus:outline-hidden"
+                            />
+                          </div>
+                          <button
+                            type="button"
+                            onClick={addCustomStep}
+                            disabled={!customStepName.trim() || customStepPrice === ''}
+                            className="shrink-0 whitespace-nowrap min-w-[75px] h-[36px] bg-slate-700 hover:bg-slate-800 disabled:opacity-55 text-white rounded-xl px-4 py-2 text-xs font-bold transition-colors flex items-center justify-center gap-1 cursor-pointer shadow-2xs"
+                          >
+                            <Plus className="w-3.5 h-3.5 shrink-0" />
+                            <span>Add</span>
+                          </button>
                         </div>
-                        <button
-                          type="button"
-                          onClick={addCustomStep}
-                          disabled={!customStepName.trim() || customStepPrice === ''}
-                          className="shrink-0 whitespace-nowrap min-w-[75px] h-[36px] bg-slate-700 hover:bg-slate-800 disabled:opacity-55 text-white rounded-xl px-4 py-2 text-xs font-bold transition-colors flex items-center justify-center gap-1 cursor-pointer shadow-2xs"
-                        >
-                          <Plus className="w-3.5 h-3.5 shrink-0" />
-                          <span>Add</span>
-                        </button>
                       </div>
                     </div>
-                  </div>
+                  )}
                 </div>
 
                 {/* Active quote steps list table */}
@@ -895,17 +1067,31 @@ export default function PreQuoteView({
                         {quoteSteps.map((step, idx) => {
                           const qty = step.quantity || 1;
                           const subtotal = step.price * qty;
+
                           return (
                             <tr key={`${step.stepName}-${idx}`} className="hover:bg-slate-50/40">
                               <td className="p-3 pl-4 font-medium text-slate-800 text-left">
                                 {step.stepName}
                               </td>
                               <td className="p-3 text-left">
-                                {step.isCustom ? (
-                                  <span className="bg-amber-50 text-amber-700 border border-amber-100 px-2 py-0.5 rounded text-[10px]">Custom</span>
-                                ) : (
-                                  <span className="bg-blue-50 text-blue-700 border border-blue-100 px-2 py-0.5 rounded text-[10px]">Pricing Matrix</span>
-                                )}
+                                {(() => {
+                                  const stepJobId = step.stepName.split(' - ')[0];
+                                  const matchedJob = selectedGroupJobs.find(j => j.id === stepJobId);
+                                  const isStepJobManual = isJobManualComponent(matchedJob, componentsList);
+                                  if (isStepJobManual) {
+                                    return (
+                                      <span className="bg-amber-100 text-amber-900 border border-amber-200 px-2 py-0.5 rounded text-[10px] font-bold flex items-center gap-1 w-fit">
+                                        <Wrench className="w-2.5 h-2.5 text-amber-700" />
+                                        Manual Step
+                                      </span>
+                                    );
+                                  }
+                                  return step.isCustom ? (
+                                    <span className="bg-amber-50 text-amber-700 border border-amber-100 px-2 py-0.5 rounded text-[10px]">Custom</span>
+                                  ) : (
+                                    <span className="bg-blue-50 text-blue-700 border border-blue-100 px-2 py-0.5 rounded text-[10px]">Pricing Matrix</span>
+                                  );
+                                })()}
                               </td>
                               <td className="p-3 text-center">
                                 <input
@@ -917,10 +1103,11 @@ export default function PreQuoteView({
                                 />
                               </td>
                               <td className="p-3">
-                                <div className="flex items-center gap-1.5 border border-slate-200 rounded-lg px-2 py-1 max-w-[100px] bg-white">
+                                <div className="flex items-center gap-1.5 border border-slate-200 rounded-lg px-2 py-1 max-w-[110px] bg-white">
                                   <span className="text-slate-400 font-semibold font-sans text-xs">R</span>
                                   <input
                                     type="number"
+                                    min="0"
                                     value={step.price}
                                     onChange={(e) => handlePriceChange(idx, Number(e.target.value))}
                                     className="w-full bg-transparent border-0 p-0 text-xs text-slate-700 focus:ring-0 focus:outline-hidden font-bold text-right"

@@ -6,6 +6,8 @@ interface JobCardDocumentProps {
   format?: JobCardFormatConfig;
   page?: 'page1' | 'page2';
   isPrint?: boolean;
+  turnPage2?: boolean;
+  turnDirection?: 'clockwise' | 'counter-clockwise';
   overrideFields?: {
     jobCardNumber?: string;
     assignedTechnician?: string;
@@ -26,10 +28,17 @@ export default function JobCardDocument({
   format = DEFAULT_JOB_CARD_FORMAT,
   page = 'page1',
   isPrint = false,
+  turnPage2,
+  turnDirection,
   overrideFields
 }: JobCardDocumentProps) {
   const containerRef = React.useRef<HTMLDivElement>(null);
-  const isLandscape = page === 'page2';
+  const isPage2 = page === 'page2';
+  const shouldTurnPage2 = isPage2 && (turnPage2 !== undefined ? turnPage2 : (format.turnBackPageForA4Print ?? true));
+  const activeTurnDirection = turnDirection || format.backPageTurnDirection || 'clockwise';
+
+  // When Page 2 is turned, its outer sheet dimensions match portrait A4 (794 x 1123 px / 210 x 297 mm)
+  const isLandscape = isPage2 && !shouldTurnPage2;
   const targetWidth = isLandscape ? 1123 : 794;
   const targetHeight = isLandscape ? 794 : 1123;
   const [scale, setScale] = React.useState<number>(0.65);
@@ -58,18 +67,20 @@ export default function JobCardDocument({
   const jobData = {
     id: job?.id || 'J22856',
     customerName: job?.customerName || 'CATERPILLAR MINING DIVISION',
+    customerCode: job?.customerCode || '',
+    customerBranch: job?.customerBranch || '',
     deliveryNoteNumber: job?.deliveryNoteNumber || 'DN-9941',
     modelName: job?.modelName || '960',
     componentType: job?.componentType || 'SPINDLE',
     status: job?.status || 'JobCardCreated',
     jobCardDetails: job?.jobCardDetails || {
-      orderNumber: 'PO-7721',
-      yourRef: 'RF-202',
-      customerJobNumber: 'CJ-881',
+      orderNumber: '',
+      yourRef: '',
+      customerJobNumber: '',
       assignedTechnician: '2604 EDWARD',
-      workshopArea: '9B',
-      dueDate: '31 Dec 2025',
-      jobCardCreatedAt: new Date().toISOString().split('T')[0]
+      workshopArea: '',
+      dueDate: job?.dateReceived || job?.createdAt?.split('T')[0] || new Date().toISOString().split('T')[0],
+      jobCardCreatedAt: job?.dateReceived || job?.createdAt?.split('T')[0] || new Date().toISOString().split('T')[0]
     },
     preQuoteDetails: job?.preQuoteDetails
   };
@@ -240,15 +251,15 @@ export default function JobCardDocument({
             <div className="grid grid-cols-3 border-t-2 border-black text-[13px] font-bold text-slate-800">
               <div className="p-2 border-r-2 border-black text-center bg-slate-50/50">
                 <span className="text-[11px] text-slate-500 block uppercase font-bold leading-tight mb-0.5">{format.labels.deliveryNoteNumber}</span>
-                <span className="font-bold text-slate-900 font-mono text-[14px]">{jobData.deliveryNoteNumber || 'NONE'}</span>
+                <span className="font-bold text-slate-900 font-mono text-[14px]">{jobData.deliveryNoteNumber || ''}</span>
               </div>
               <div className="p-2 border-r-2 border-black text-center bg-slate-50/50">
                 <span className="text-[11px] text-slate-500 block uppercase font-bold leading-tight mb-0.5">{format.labels.yourRef}</span>
-                <span className="font-bold text-slate-900 font-mono text-[14px]">{details.yourRef || 'NONE'}</span>
+                <span className="font-bold text-slate-900 font-mono text-[14px]">{details.yourRef || ''}</span>
               </div>
               <div className="p-2 text-center bg-slate-50/50">
                 <span className="text-[11px] text-slate-500 block uppercase font-bold leading-tight mb-0.5">{format.labels.customerJobNumber}</span>
-                <span className="font-bold text-slate-900 font-mono text-[14px]">{details.customerJobNumber || 'NONE'}</span>
+                <span className="font-bold text-slate-900 font-mono text-[14px]">{details.customerJobNumber || ''}</span>
               </div>
             </div>
           </div>
@@ -256,13 +267,13 @@ export default function JobCardDocument({
           {/* Sub-Details Table */}
           <div className="col-span-5 flex flex-col text-[13px]">
             <div className="flex justify-between items-center px-2 py-1 bg-blue-50/80 border-b-2 border-black text-[11px] font-bold text-slate-600">
-              <span className="text-blue-700 font-mono font-black">{getCustomerCode(jobData.customerName)}</span>
+              <span className="text-blue-700 font-mono font-black">{jobData.customerCode || jobData.customerBranch || getCustomerCode(jobData.customerName)}</span>
               <span>{details.jobCardCreatedAt || new Date().toISOString().split('T')[0]} 10:49:46</span>
             </div>
 
             <div className="grid grid-cols-3 border-b-2 border-black">
               <div className="p-1.5 font-bold text-slate-600 uppercase text-[11px] flex items-center bg-slate-50">{format.labels.orderNumber}</div>
-              <div className="col-span-2 p-1.5 font-bold text-slate-900 border-l-2 border-black text-left font-mono text-[14px]">{details.orderNumber || 'NONE'}</div>
+              <div className="col-span-2 p-1.5 font-bold text-slate-900 border-l-2 border-black text-left font-mono text-[14px]">{details.orderNumber || ''}</div>
             </div>
             <div className="grid grid-cols-3 border-b-2 border-black">
               <div className="p-1.5 font-bold text-slate-600 uppercase text-[11px] flex items-center bg-slate-50">Model #</div>
@@ -303,7 +314,7 @@ export default function JobCardDocument({
               {format.showAreaBadge && (
                 <div className="border-2 border-blue-600 rounded-lg p-1.5 text-center min-w-[65px] bg-white shadow-xs">
                   <span className="text-[10px] text-blue-600 font-extrabold uppercase tracking-tight block">{format.labels.workshopArea || "AREA"}</span>
-                  <span className="text-xl font-black text-blue-700 font-mono leading-none">{details.workshopArea || '9B'}</span>
+                  <span className="text-xl font-black text-blue-700 font-mono leading-none">{details.workshopArea || ''}</span>
                 </div>
               )}
             </div>
@@ -460,7 +471,49 @@ export default function JobCardDocument({
     </div>
   );
 
-  const documentContent = (
+  const documentContent = shouldTurnPage2 ? (
+    <div
+      style={{
+        width: isPrint ? '210mm' : `${targetWidth}px`,
+        height: isPrint ? '297mm' : `${targetHeight}px`,
+        boxSizing: 'border-box',
+        position: 'relative',
+        overflow: 'hidden'
+      }}
+      className="bg-white text-black font-sans relative shrink-0 w-full h-full turned-page-container"
+    >
+      <div
+        className="turned-page-inner"
+        style={{
+          width: isPrint ? '297mm' : '1123px',
+          height: isPrint ? '210mm' : '794px',
+          position: 'absolute',
+          top: 0,
+          left: 0,
+          boxSizing: 'border-box',
+          transformOrigin: '0 0',
+          transform: isPrint
+            ? (activeTurnDirection === 'clockwise'
+                ? 'translate(210mm, 0) rotate(90deg)'
+                : 'translate(0, 297mm) rotate(-90deg)')
+            : (activeTurnDirection === 'clockwise'
+                ? 'translate(794px, 0) rotate(90deg)'
+                : 'translate(0, 1123px) rotate(-90deg)')
+        }}
+      >
+        <div
+          className={`bg-white ${borderClass} border-black p-4 md:p-5 text-black font-sans relative flex flex-col justify-between shadow-xs overflow-hidden shrink-0 w-full h-full`}
+        >
+          {renderPage2Content()}
+        </div>
+      </div>
+      {!isPrint && (
+        <div className="absolute top-2 right-2 z-20 bg-slate-900/80 text-white text-[9px] font-bold px-2 py-0.5 rounded shadow pointer-events-none tracking-wider uppercase">
+          Turned 90° for A4
+        </div>
+      )}
+    </div>
+  ) : (
     <div
       style={{
         width: isPrint ? (isLandscape ? '297mm' : '210mm') : `${targetWidth}px`,

@@ -63,7 +63,9 @@ import {
   Tag,
   Edit,
   ExternalLink,
-  X
+  X,
+  ChevronLeft,
+  ChevronRight
 } from 'lucide-react';
 
 interface AdminCenterViewProps {
@@ -81,6 +83,7 @@ interface AdminCenterViewProps {
   onSaveCustomColumns: (columns: CustomColumn[]) => Promise<void>;
   onSaveCustomer: (customer: Customer) => Promise<void>;
   onDeleteCustomer: (id: string) => Promise<void>;
+  onDeleteAllCustomers?: () => Promise<void>;
   onSaveMachine?: (machine: Machine) => Promise<void>;
   onDeleteMachine?: (id: string) => Promise<void>;
   onDeleteAllMachines?: () => Promise<void>;
@@ -105,6 +108,7 @@ export default function AdminCenterView({
   onSaveCustomColumns,
   onSaveCustomer,
   onDeleteCustomer,
+  onDeleteAllCustomers,
   onSaveMachine,
   onDeleteMachine,
   onDeleteAllMachines,
@@ -184,21 +188,25 @@ export default function AdminCenterView({
   // ========================================================
   const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
   const [custName, setCustName] = useState('');
+  const [custCode, setCustCode] = useState('');
   const [custContact, setCustContact] = useState('');
   const [custEmail, setCustEmail] = useState('');
   const [custPhone, setCustPhone] = useState('');
   const [custAddress, setCustAddress] = useState('');
+  const [showConfirmDeleteAllCustomersModal, setShowConfirmDeleteAllCustomersModal] = useState(false);
 
   const handleEditCustomer = (cust: Customer | null) => {
     setEditingCustomer(cust);
     if (cust) {
       setCustName(cust.name);
+      setCustCode(cust.code || '');
       setCustContact(cust.contactPerson || '');
       setCustEmail(cust.email || '');
       setCustPhone(cust.phone || '');
       setCustAddress(cust.address || '');
     } else {
       setCustName('');
+      setCustCode('');
       setCustContact('');
       setCustEmail('');
       setCustPhone('');
@@ -214,6 +222,7 @@ export default function AdminCenterView({
     const customerObj: Customer = {
       id: targetId,
       name: custName.trim(),
+      code: custCode.trim() || undefined,
       contactPerson: custContact.trim() || undefined,
       email: custEmail.trim() || undefined,
       phone: custPhone.trim() || undefined,
@@ -246,39 +255,38 @@ export default function AdminCenterView({
         return;
       }
       const worksheet = workbook.Sheets[firstSheetName];
-      const jsonData: any[] = XLSX.utils.sheet_to_json(worksheet, { defval: '' });
+      const rows = XLSX.utils.sheet_to_json<any[]>(worksheet, { header: 1, defval: '' });
 
-      if (!jsonData || jsonData.length === 0) {
+      if (!rows || rows.length === 0) {
         alert("No valid customer rows found in the sheet.");
         return;
       }
 
-      let count = 0;
-      for (const row of jsonData) {
-        const getVal = (...keys: string[]) => {
-          for (const k of keys) {
-            for (const rowKey of Object.keys(row)) {
-              if (rowKey.trim().toLowerCase() === k.toLowerCase()) {
-                return String(row[rowKey] || '').trim();
-              }
-            }
-          }
-          return '';
-        };
+      // Detect if the first row is a header row (so both header and headerless sheets work)
+      const firstRowA = String(rows[0]?.[0] ?? '').trim().toLowerCase();
+      const firstRowB = String(rows[0]?.[1] ?? '').trim().toLowerCase();
+      const looksLikeHeader =
+        ['customer code', 'customercode', 'code', 'acc code', 'account code', 'cust code'].includes(firstRowA) ||
+        ['customer name', 'customername', 'company name', 'companyname', 'company', 'customer', 'name'].includes(firstRowB);
+      const startIdx = looksLikeHeader ? 1 : 0;
 
-        const name = getVal('Company Name', 'CompanyName', 'Company', 'Customer Name', 'Customer', 'Name');
-        const contactPerson = getVal('Contact Person', 'ContactPerson', 'Contact', 'Person');
-        const email = getVal('Email', 'Email Address', 'EmailAddress', 'Mail');
-        const phone = getVal('Phone Number', 'PhoneNumber', 'Phone', 'Tel', 'Telephone', 'Cell');
-        const address = getVal('Address', 'Physical Address', 'PhysicalAddress', 'Location');
+      let count = 0;
+      for (let i = startIdx; i < rows.length; i++) {
+        const row = rows[i];
+        if (!Array.isArray(row)) continue;
+
+        const code = String(row[0] ?? '').trim();
+        const name = String(row[1] ?? '').trim();
+        const addressParts = [row[2], row[3], row[4]]
+          .map(cell => String(cell ?? '').trim())
+          .filter(Boolean);
+        const address = addressParts.join(', ');
 
         if (name) {
           const newCust: Customer = {
-            id: `cust-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+            id: `cust-${Date.now()}-${i}-${Math.random().toString(36).substring(2, 7)}`,
             name,
-            contactPerson: contactPerson || undefined,
-            email: email || undefined,
-            phone: phone || undefined,
+            code: code || undefined,
             address: address || undefined,
             createdAt: new Date().toISOString()
           };
@@ -290,7 +298,7 @@ export default function AdminCenterView({
       if (count > 0) {
         alert(`Successfully uploaded ${count} customer(s).`);
       } else {
-        alert("No customers were imported. Please check that the sheet has a 'Company Name' column header.");
+        alert("No customers were imported. Please check that Column A is Customer Code, Column B is Customer Name, and Columns C–E are Address.");
       }
     } catch (error) {
       console.error("Error parsing Excel file:", error);
@@ -306,6 +314,7 @@ export default function AdminCenterView({
   const [matrixSearchQuery, setMatrixSearchQuery] = useState('');
   const [userSearchQuery, setUserSearchQuery] = useState('');
   const [custSearchQuery, setCustSearchQuery] = useState('');
+  const [custCurrentPage, setCustCurrentPage] = useState(1);
   const [columnSearchQuery, setColumnSearchQuery] = useState('');
 
   // ========================================================
@@ -1170,11 +1179,17 @@ export default function AdminCenterView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {users.filter(u => {
-                  if (!userSearchQuery.trim()) return true;
-                  const q = userSearchQuery.toLowerCase();
-                  return (u.displayName || '').toLowerCase().includes(q) || (u.email || '').toLowerCase().includes(q);
-                }).map((user) => {
+                {Array.from(
+                  new Map(
+                    users
+                      .filter(u => {
+                        if (!userSearchQuery.trim()) return true;
+                        const q = userSearchQuery.toLowerCase();
+                        return (u.displayName || '').toLowerCase().includes(q) || (u.email || '').toLowerCase().includes(q);
+                      })
+                      .map((u, idx) => [u.uid || `${u.email}-${idx}`, u] as const)
+                  ).values()
+                ).map((user, idx) => {
                   const perms: Partial<UserPermissions> = user.permissions || {};
                   const isFullAdmin = perms.isAdmin && perms.canReceive && perms.canInspect && perms.canQuote && perms.canCreateJobCard && perms.canStores && perms.canWorksheet && perms.canReporting && perms.canClose;
                   
@@ -1192,7 +1207,7 @@ export default function AdminCenterView({
 
                   return (
                     <tr 
-                      key={user.uid} 
+                      key={user.uid || `${user.email}-${idx}`} 
                       onClick={() => handleOpenEditUserModal(user)}
                       className="group transition-colors hover:bg-blue-50/50 cursor-pointer"
                       title="Click user to edit profile, change password, and configure roles"
@@ -1853,6 +1868,17 @@ export default function AdminCenterView({
               </div>
 
               <div>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">Customer Code</label>
+                <input
+                  type="text"
+                  placeholder="e.g. CAT, AAP, CUST-001"
+                  value={custCode}
+                  onChange={(e) => setCustCode(e.target.value)}
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 text-xs font-mono font-medium focus:outline-hidden"
+                />
+              </div>
+
+              <div>
                 <label className="block text-[11px] font-semibold text-slate-600 mb-1">Contact Person</label>
                 <input
                   type="text"
@@ -1933,7 +1959,7 @@ export default function AdminCenterView({
                       Upload
                     </button>
                     <p className="text-[10px] text-slate-400 text-center mt-1">
-                      Batch import via Excel (.xlsx). Columns: Company Name, Contact Person, Email, Phone Number, Address.
+                      Batch import via Excel (.xlsx, .xls, .csv). Col A: Customer Code, Col B: Customer Name, Col C–E: Address (combined with commas).
                     </p>
                   </div>
                 )}
@@ -1942,84 +1968,215 @@ export default function AdminCenterView({
           </form>
 
           {/* Customer list table */}
-          <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs lg:col-span-2 space-y-3">
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
-              <h2 className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Customers Directory ({customers.length})</h2>
-              <div className="flex items-center gap-2 bg-white border border-slate-200 rounded-xl px-2.5 py-1 focus-within:border-blue-500 shadow-2xs">
-                <Search className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                <input
-                  type="text"
-                  placeholder="Search company or contact..."
-                  value={custSearchQuery}
-                  onChange={(e) => setCustSearchQuery(e.target.value)}
-                  className="text-xs bg-transparent border-0 p-0 focus:ring-0 focus:outline-hidden w-40 font-medium text-slate-700 placeholder:text-slate-400"
-                />
-                {custSearchQuery && (
-                  <button
-                    type="button"
-                    onClick={() => setCustSearchQuery('')}
-                    className="text-slate-400 hover:text-slate-600 p-0.5 cursor-pointer"
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
+          {(() => {
+            const CUSTOMERS_PER_PAGE = 10;
+            const filteredCustomers = customers.filter(cust => {
+              if (!custSearchQuery.trim()) return true;
+              const q = custSearchQuery.toLowerCase();
+              return (
+                cust.name.toLowerCase().includes(q) ||
+                (cust.code || '').toLowerCase().includes(q) ||
+                (cust.contactPerson || '').toLowerCase().includes(q) ||
+                (cust.email || '').toLowerCase().includes(q) ||
+                (cust.phone || '').toLowerCase().includes(q)
+              );
+            });
+            const custTotalPages = Math.max(1, Math.ceil(filteredCustomers.length / CUSTOMERS_PER_PAGE));
+            const custValidatedPage = Math.min(Math.max(1, custCurrentPage), custTotalPages);
+            const custStartIndex = (custValidatedPage - 1) * CUSTOMERS_PER_PAGE;
+            const custEndIndex = Math.min(custStartIndex + CUSTOMERS_PER_PAGE, filteredCustomers.length);
+            const paginatedCustomers = filteredCustomers.slice(custStartIndex, custEndIndex);
+
+            const getPageItems = (): (number | 'ellipsis-left' | 'ellipsis-right')[] => {
+              if (custTotalPages <= 7) {
+                return Array.from({ length: custTotalPages }, (_, i) => i + 1);
+              }
+              const items: (number | 'ellipsis-left' | 'ellipsis-right')[] = [1];
+              const left = Math.max(2, custValidatedPage - 1);
+              const right = Math.min(custTotalPages - 1, custValidatedPage + 1);
+              if (left > 2) items.push('ellipsis-left');
+              for (let p = left; p <= right; p++) items.push(p);
+              if (right < custTotalPages - 1) items.push('ellipsis-right');
+              items.push(custTotalPages);
+              return items;
+            };
+
+            return (
+              <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs lg:col-span-2 space-y-3 flex flex-col justify-between">
+                <div className="space-y-3">
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
+                    <div className="flex items-center gap-2">
+                      <h2 className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                        Customers Directory ({filteredCustomers.length}{custSearchQuery.trim() ? ` of ${customers.length}` : ''})
+                      </h2>
+                      <span className="text-[10px] font-semibold text-slate-400 bg-slate-100 px-2 py-0.5 rounded-md">
+                        10 / page
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <div className="flex items-center gap-2 bg-white border border-slate-200 rounded-xl px-2.5 py-1 focus-within:border-blue-500 shadow-2xs">
+                        <Search className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        <input
+                          type="text"
+                          placeholder="Search name, code, contact..."
+                          value={custSearchQuery}
+                          onChange={(e) => {
+                            setCustSearchQuery(e.target.value);
+                            setCustCurrentPage(1);
+                          }}
+                          className="text-xs bg-transparent border-0 p-0 focus:ring-0 focus:outline-hidden w-44 font-medium text-slate-700 placeholder:text-slate-400"
+                        />
+                        {custSearchQuery && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCustSearchQuery('');
+                              setCustCurrentPage(1);
+                            }}
+                            className="text-slate-400 hover:text-slate-600 p-0.5 cursor-pointer"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
+                      {onDeleteAllCustomers && customers.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setShowConfirmDeleteAllCustomersModal(true)}
+                          className="inline-flex items-center gap-1 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 font-bold px-2.5 py-1 rounded-xl text-[11px] transition-colors cursor-pointer"
+                          title="Delete all customer records"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          <span>Delete All</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="border border-slate-200 rounded-xl overflow-hidden">
+                    <table className="w-full text-xs text-left">
+                      <thead>
+                        <tr className="bg-slate-50 text-slate-500 font-semibold border-b border-slate-200 text-[10px] uppercase">
+                          <th className="py-2.5 px-3 pl-4">Company</th>
+                          <th className="py-2.5 px-3">Customer Code</th>
+                          <th className="py-2.5 px-3">Contact Person</th>
+                          <th className="py-2.5 px-3">Phone & Email</th>
+                          <th className="py-2.5 px-3 text-right pr-4">Action</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {paginatedCustomers.length === 0 ? (
+                          <tr>
+                            <td colSpan={5} className="py-8 text-center text-xs text-slate-400 font-medium">
+                              {custSearchQuery.trim()
+                                ? `No customers match "${custSearchQuery.trim()}".`
+                                : 'No customers registered yet.'}
+                            </td>
+                          </tr>
+                        ) : (
+                          paginatedCustomers.map(cust => (
+                            <tr key={cust.id} className="hover:bg-slate-50/50">
+                              <td className="py-2.5 px-3 pl-4">
+                                <p className="font-bold text-slate-800">{cust.name}</p>
+                                <p className="text-slate-400 font-mono text-[9px] truncate max-w-[150px] mt-0.5">{cust.address || 'No Address'}</p>
+                              </td>
+                              <td className="py-2.5 px-3">
+                                {cust.code ? (
+                                  <span className="inline-block font-mono font-bold text-[11px] bg-blue-50 text-blue-700 border border-blue-200 px-2 py-0.5 rounded-md">
+                                    {cust.code}
+                                  </span>
+                                ) : (
+                                  <span className="text-slate-400 font-mono text-[11px]">--</span>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-3 font-semibold text-slate-600">
+                                {cust.contactPerson || '--'}
+                              </td>
+                              <td className="py-2.5 px-3">
+                                <p className="font-mono text-slate-600">{cust.phone || 'No Phone'}</p>
+                                <p className="text-slate-400 font-mono text-[10px] mt-0.5">{cust.email || 'No Email'}</p>
+                              </td>
+                              <td className="py-2.5 px-3 text-right pr-4">
+                                <div className="flex gap-1.5 justify-end">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleEditCustomer(cust)}
+                                    className="text-blue-600 hover:text-blue-800 font-semibold bg-blue-50 hover:bg-blue-100 border border-blue-100 px-2 py-0.5 rounded-md text-[10px] cursor-pointer"
+                                  >
+                                    Edit
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteCustomerClick(cust.id)}
+                                    className="text-red-500 hover:text-red-700 hover:bg-red-50 p-1 rounded-md cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                {/* Pagination Bar */}
+                {filteredCustomers.length > 0 && (
+                  <div className="pt-2 border-t border-slate-100 flex flex-col sm:flex-row items-center justify-between gap-2.5">
+                    <div className="text-[11px] text-slate-500 font-medium">
+                      Showing <span className="font-bold text-slate-800">{custStartIndex + 1}</span> to{' '}
+                      <span className="font-bold text-slate-800">{custEndIndex}</span> of{' '}
+                      <span className="font-bold text-slate-800">{filteredCustomers.length}</span> customers
+                    </div>
+
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setCustCurrentPage(Math.max(1, custValidatedPage - 1))}
+                        disabled={custValidatedPage === 1}
+                        className="p-1.5 rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-40 disabled:hover:bg-white cursor-pointer transition-all shadow-2xs"
+                        title="Previous Page"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5" />
+                      </button>
+
+                      {getPageItems().map((item) =>
+                        typeof item === 'number' ? (
+                          <button
+                            key={item}
+                            type="button"
+                            onClick={() => setCustCurrentPage(item)}
+                            className={`min-w-[28px] h-7 px-1.5 text-[11px] font-bold rounded-lg border transition-all cursor-pointer ${
+                              item === custValidatedPage
+                                ? 'bg-blue-600 text-white border-blue-700 shadow-2xs'
+                                : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100 hover:text-slate-900'
+                            }`}
+                          >
+                            {item}
+                          </button>
+                        ) : (
+                          <span key={item} className="px-1 text-[11px] text-slate-400 font-bold select-none">
+                            ...
+                          </span>
+                        )
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => setCustCurrentPage(Math.min(custTotalPages, custValidatedPage + 1))}
+                        disabled={custValidatedPage === custTotalPages}
+                        className="p-1.5 rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-40 disabled:hover:bg-white cursor-pointer transition-all shadow-2xs"
+                        title="Next Page"
+                      >
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
                 )}
               </div>
-            </div>
-            <div className="border border-slate-200 rounded-xl overflow-hidden">
-              <table className="w-full text-xs text-left">
-                <thead>
-                  <tr className="bg-slate-50 text-slate-500 font-semibold border-b border-slate-200 text-[10px] uppercase">
-                    <th className="py-2.5 px-3 pl-4">Company</th>
-                    <th className="py-2.5 px-3">Contact Person</th>
-                    <th className="py-2.5 px-3">Phone & Email</th>
-                    <th className="py-2.5 px-3 text-right pr-4">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {customers.filter(cust => {
-                    if (!custSearchQuery.trim()) return true;
-                    const q = custSearchQuery.toLowerCase();
-                    return (
-                      cust.name.toLowerCase().includes(q) ||
-                      (cust.contactPerson || '').toLowerCase().includes(q) ||
-                      (cust.email || '').toLowerCase().includes(q) ||
-                      (cust.phone || '').toLowerCase().includes(q)
-                    );
-                  }).map(cust => (
-                    <tr key={cust.id} className="hover:bg-slate-50/50">
-                      <td className="py-2.5 px-3 pl-4">
-                        <p className="font-bold text-slate-800">{cust.name}</p>
-                        <p className="text-slate-400 font-mono text-[9px] truncate max-w-[150px] mt-0.5">{cust.address || 'No Address'}</p>
-                      </td>
-                      <td className="py-2.5 px-3 font-semibold text-slate-600">
-                        {cust.contactPerson || '--'}
-                      </td>
-                      <td className="py-2.5 px-3">
-                        <p className="font-mono text-slate-600">{cust.phone || 'No Phone'}</p>
-                        <p className="text-slate-400 font-mono text-[10px] mt-0.5">{cust.email || 'No Email'}</p>
-                      </td>
-                      <td className="py-2.5 px-3 text-right pr-4">
-                        <div className="flex gap-1.5 justify-end">
-                          <button
-                            onClick={() => handleEditCustomer(cust)}
-                            className="text-blue-600 hover:text-blue-800 font-semibold bg-blue-50 hover:bg-blue-100 border border-blue-100 px-2 py-0.5 rounded-md text-[10px] cursor-pointer"
-                          >
-                            Edit
-                          </button>
-                          <button
-                            onClick={() => handleDeleteCustomerClick(cust.id)}
-                            className="text-red-500 hover:text-red-700 hover:bg-red-50 p-1 rounded-md cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
+            );
+          })()}
         </div>
       )}
 
@@ -2346,7 +2503,8 @@ export default function AdminCenterView({
                     { key: 'showConsumablesTable', label: 'Consumables Grid Table' },
                     { key: 'showOutsourcingTable', label: 'Outsourcing Table' },
                     { key: 'showApprovalSignature', label: 'Approval Signature Line' },
-                    { key: 'showDueDate', label: 'Due Date Box' }
+                    { key: 'showDueDate', label: 'Due Date Box' },
+                    { key: 'turnBackPageForA4Print', label: 'Turn Back Page 90° (A4 Print Fit)' }
                   ] : [
                     { key: 'showCompanyLogo', label: 'Show Company Logo' },
                     { key: 'showVatSummary', label: 'VAT 15% Total Summary Banner' },
@@ -2367,6 +2525,35 @@ export default function AdminCenterView({
                       <span className="font-semibold text-slate-700 text-xs">{item.label}</span>
                     </label>
                   ))}
+                  {activeDocLayout === 'jobCard' && Boolean(formatConfig.turnBackPageForA4Print ?? true) && (
+                    <div className="mt-2 pt-2 border-t border-slate-200/60 flex items-center justify-between col-span-2">
+                      <span className="text-[11px] font-bold text-slate-600">Back Page Turn Direction:</span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setFormatConfig(prev => ({ ...prev, backPageTurnDirection: 'clockwise' }))}
+                          className={`px-2.5 py-1 text-[11px] font-bold rounded-lg border transition-all cursor-pointer ${
+                            (formatConfig.backPageTurnDirection || 'clockwise') === 'clockwise'
+                              ? 'bg-blue-600 text-white border-blue-600 shadow-2xs'
+                              : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          Clockwise (↻ 90° CW)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setFormatConfig(prev => ({ ...prev, backPageTurnDirection: 'counter-clockwise' }))}
+                          className={`px-2.5 py-1 text-[11px] font-bold rounded-lg border transition-all cursor-pointer ${
+                            formatConfig.backPageTurnDirection === 'counter-clockwise'
+                              ? 'bg-blue-600 text-white border-blue-600 shadow-2xs'
+                              : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          Counter-Clockwise (↺ 90° CCW)
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -2635,7 +2822,7 @@ export default function AdminCenterView({
 
                 {/* Simulated A4 Document */}
                 <div className="p-4 bg-slate-200/80 overflow-y-auto max-h-[780px] flex justify-center">
-                  <div className={`w-full transition-all duration-300 ${activeDocLayout === 'jobCard' && previewPage === 'page2' ? 'max-w-[760px]' : 'max-w-[620px]'}`}>
+                  <div className={`w-full transition-all duration-300 ${activeDocLayout === 'jobCard' && previewPage === 'page2' && !formatConfig.turnBackPageForA4Print ? 'max-w-[760px]' : 'max-w-[620px]'}`}>
                     {activeDocLayout === 'jobCard' ? (
                       <JobCardDocument format={formatConfig} page={previewPage} />
                     ) : (
@@ -2915,6 +3102,43 @@ export default function AdminCenterView({
                 className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white text-xs font-bold rounded-xl shadow-xs transition-colors cursor-pointer"
               >
                 Delete Matrix Table
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Custom Confirm Delete All Customers Modal */}
+      {showConfirmDeleteAllCustomersModal && (
+        <div className="fixed inset-0 z-60 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-red-200 p-6 max-w-md w-full space-y-4 animate-in fade-in zoom-in-95 text-left">
+            <div className="flex items-center gap-3 text-red-600">
+              <Trash2 className="w-6 h-6 shrink-0" />
+              <h3 className="text-base font-extrabold text-slate-900">Delete All Customers ({customers.length})</h3>
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Are you sure you want to permanently delete <strong>ALL {customers.length} customer records</strong> from the Customer Directory? This cannot be undone.
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setShowConfirmDeleteAllCustomersModal(false)}
+                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl transition-colors cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  setShowConfirmDeleteAllCustomersModal(false);
+                  handleEditCustomer(null);
+                  setCustCurrentPage(1);
+                  if (onDeleteAllCustomers) {
+                    await onDeleteAllCustomers();
+                  }
+                }}
+                className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white text-xs font-bold rounded-xl shadow-xs transition-colors cursor-pointer"
+              >
+                Delete All Customers
               </button>
             </div>
           </div>

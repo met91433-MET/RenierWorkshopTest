@@ -37,6 +37,7 @@
       "properties": {
         "id": { "type": "string" },
         "name": { "type": "string" },
+        "code": { "type": "string", "description": "Customer account or branch code" },
         "contactPerson": { "type": "string" },
         "email": { "type": "string" },
         "phone": { "type": "string" },

@@ -15,6 +15,7 @@ import {
 import { db, auth } from './firebase';
 import { Customer, Machine, ComponentMatrix, Job, CustomColumn, UserProfile, UserPermissions, JobCardFormatConfig, DEFAULT_JOB_CARD_FORMAT, ToolStockItem, ConsumableItem, ConsumableAllocationLog, ToolLog, WorksheetEntry, AppNotification, ChatMessage } from './types';
 import { sanitizeJobForFirestoreAsync, compressDataUrl } from './utils/imageCompressor';
+import { generateNextComponentId, generateNextJobCardNumber } from './utils/idUtils';
 
 export enum OperationType {
   CREATE = 'create',
@@ -96,12 +97,15 @@ export async function getCustomColumns(): Promise<CustomColumn[]> {
     const configDoc = await getDoc(doc(db, 'config', CONFIG_DOC_ID));
     if (configDoc.exists()) {
       const cols = (configDoc.data().customColumns as CustomColumn[]) || [];
-      return cols.filter(c => c.id !== 'damage_severity' && c.label !== 'Damage Severity Level');
+      return cols.filter(c => 
+        c.id !== 'damage_severity' && 
+        c.label !== 'Damage Severity Level' &&
+        c.id !== 'transport_sheet_no' &&
+        !c.label?.toLowerCase().includes('transport')
+      );
     }
-    // Seed default custom columns if empty
-    const defaultCols: CustomColumn[] = [
-      { id: 'transport_sheet_no', label: 'Transport Sheet Number', type: 'text' }
-    ];
+    // Seed default custom columns if empty (no transport sheet number)
+    const defaultCols: CustomColumn[] = [];
     await setDoc(doc(db, 'config', CONFIG_DOC_ID), { customColumns: defaultCols });
     return defaultCols;
   } catch (error) {
@@ -235,6 +239,29 @@ export async function saveCustomer(customer: Customer): Promise<void> {
 
 export async function deleteCustomer(id: string): Promise<void> {
   await deleteDoc(doc(db, 'customers', id));
+}
+
+async function deleteAllDocsInCollection(collectionName: string): Promise<number> {
+  const snapshot = await getDocs(collection(db, collectionName));
+  if (snapshot.empty) return 0;
+  const docs = snapshot.docs;
+  const batchSize = 400;
+  for (let i = 0; i < docs.length; i += batchSize) {
+    const chunk = docs.slice(i, i + batchSize);
+    const batch = writeBatch(db);
+    chunk.forEach(docSnap => batch.delete(docSnap.ref));
+    await batch.commit();
+  }
+  return docs.length;
+}
+
+export async function deleteAllCustomers(): Promise<void> {
+  try {
+    await deleteAllDocsInCollection('customers');
+  } catch (error) {
+    console.error("Error deleting all customers:", error);
+    handleFirestoreError(error, OperationType.DELETE, 'customers');
+  }
 }
 
 // ==========================================
@@ -490,11 +517,62 @@ export function getMetalogikDefaultPermissions(email: string): UserPermissions |
   return matched ? matched.perms : null;
 }
 
+function isPlaceholderUserUid(uid: string): boolean {
+  const trimmed = (uid || '').trim();
+  return /^metalogik-[a-z0-9]+$/i.test(trimmed);
+}
+
+function scoreUserProfilePriority(u: UserProfile): number {
+  let score = 0;
+  if (u.uid && !isPlaceholderUserUid(u.uid)) score += 100;
+  if (u.password) score += 20;
+  if (u.permissions?.isAdmin) score += 5;
+  if (u.updatedAt) score += 2;
+  return score;
+}
+
+export function normalizeAndDedupeUsers(rawUsers: UserProfile[]): UserProfile[] {
+  const byUid = new Map<string, UserProfile>();
+  for (const u of rawUsers) {
+    if (!u || !u.uid) continue;
+    byUid.set(u.uid, u);
+  }
+
+  const byEmail = new Map<string, UserProfile>();
+  const withoutEmail: UserProfile[] = [];
+
+  for (const u of byUid.values()) {
+    const emailKey = (u.email || '').toLowerCase().trim();
+    if (!emailKey) {
+      withoutEmail.push(u);
+      continue;
+    }
+    const existing = byEmail.get(emailKey);
+    if (!existing) {
+      byEmail.set(emailKey, u);
+    } else {
+      const existingScore = scoreUserProfilePriority(existing);
+      const candidateScore = scoreUserProfilePriority(u);
+      if (candidateScore > existingScore) {
+        byEmail.set(emailKey, u);
+      } else if (candidateScore === existingScore) {
+        const existingTime = Date.parse(existing.updatedAt || existing.createdAt || '') || 0;
+        const candidateTime = Date.parse(u.updatedAt || u.createdAt || '') || 0;
+        if (candidateTime > existingTime) {
+          byEmail.set(emailKey, u);
+        }
+      }
+    }
+  }
+
+  return [...byEmail.values(), ...withoutEmail];
+}
+
 export async function getUserProfile(uid: string): Promise<UserProfile | null> {
   try {
     const userDoc = await getDoc(doc(db, 'users', uid));
     if (userDoc.exists()) {
-      return userDoc.data() as UserProfile;
+      return { ...(userDoc.data() as UserProfile), uid: userDoc.id };
     }
     return null;
   } catch (error) {
@@ -508,13 +586,16 @@ export async function getUserProfileByEmail(email: string): Promise<UserProfile 
     const emailLower = (email || '').toLowerCase().trim();
     if (!emailLower) return null;
     const snapshot = await getDocs(collection(db, 'users'));
+    const matches: UserProfile[] = [];
     for (const d of snapshot.docs) {
       const u = d.data() as UserProfile;
       if ((u.email || '').toLowerCase().trim() === emailLower) {
-        return { ...u, uid: d.id };
+        matches.push({ ...u, uid: d.id });
       }
     }
-    return null;
+    if (matches.length === 0) return null;
+    matches.sort((a, b) => scoreUserProfilePriority(b) - scoreUserProfilePriority(a));
+    return matches[0];
   } catch (error) {
     console.error("Error fetching user profile by email:", error);
     return null;
@@ -525,10 +606,10 @@ export async function getAllUsers(): Promise<UserProfile[]> {
   try {
     const snapshot = await getDocs(collection(db, 'users'));
     const list: UserProfile[] = [];
-    snapshot.forEach(doc => {
-      list.push(doc.data() as UserProfile);
+    snapshot.forEach(d => {
+      list.push({ ...(d.data() as UserProfile), uid: d.id });
     });
-    return list;
+    return normalizeAndDedupeUsers(list);
   } catch (error) {
     console.error("Error fetching all users:", error);
     return [];
@@ -552,43 +633,57 @@ export async function updateUserPermissions(uid: string, permissions: UserPermis
   await updateDoc(doc(db, 'users', uid), cleanForFirestore({ permissions }));
 }
 
+let metalogikUsersSeedInFlight: Promise<void> | null = null;
+
 /**
  * Seeds default Metalogik user accounts ONLY if they do NOT exist yet.
  * NEVER deletes users created by administrators.
  * NEVER overwrites custom names, passwords, or permissions configured by administrators.
  */
 export async function seedMetalogikUsersIfMissing(): Promise<void> {
-  try {
-    const snapshot = await getDocs(collection(db, 'users'));
-    const existingByEmail = new Map<string, UserProfile>();
-    snapshot.forEach(d => {
-      const u = d.data() as UserProfile;
-      if (u.email) {
-        existingByEmail.set(u.email.toLowerCase().trim(), u);
-      }
-    });
-
-    for (const metalogikUser of METALOGIK_DEFAULT_USERS) {
-      const key = metalogikUser.email.toLowerCase().trim();
-      const existing = existingByEmail.get(key);
-      
-      // If user already exists in Firestore, do NOT overwrite their custom permissions or edits
-      if (!existing) {
-        const placeholderUid = `metalogik-${metalogikUser.name.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
-        const newProfile: UserProfile = {
-          uid: placeholderUid,
-          email: metalogikUser.email,
-          displayName: metalogikUser.name,
-          roleTitle: metalogikUser.roleTitle,
-          permissions: metalogikUser.perms,
-          createdAt: new Date().toISOString()
-        };
-        await setDoc(doc(db, 'users', placeholderUid), cleanForFirestore(newProfile));
-      }
-    }
-  } catch (error) {
-    console.error("Error seeding missing Metalogik users:", error);
+  if (metalogikUsersSeedInFlight) {
+    return metalogikUsersSeedInFlight;
   }
+
+  metalogikUsersSeedInFlight = (async () => {
+    try {
+      const snapshot = await getDocs(collection(db, 'users'));
+      const existingByEmail = new Map<string, UserProfile>();
+      const existingDocIds = new Set<string>();
+      snapshot.forEach(d => {
+        existingDocIds.add(d.id);
+        const u = { ...(d.data() as UserProfile), uid: d.id };
+        if (u.email) {
+          existingByEmail.set(u.email.toLowerCase().trim(), u);
+        }
+      });
+
+      for (const metalogikUser of METALOGIK_DEFAULT_USERS) {
+        const key = metalogikUser.email.toLowerCase().trim();
+        const existing = existingByEmail.get(key);
+        const placeholderUid = `metalogik-${metalogikUser.name.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
+        
+        // If user already exists in Firestore, do NOT overwrite their custom permissions or edits
+        if (!existing && !existingDocIds.has(placeholderUid)) {
+          const newProfile: UserProfile = {
+            uid: placeholderUid,
+            email: metalogikUser.email,
+            displayName: metalogikUser.name,
+            roleTitle: metalogikUser.roleTitle,
+            permissions: metalogikUser.perms,
+            createdAt: new Date().toISOString()
+          };
+          await setDoc(doc(db, 'users', placeholderUid), cleanForFirestore(newProfile));
+        }
+      }
+    } catch (error) {
+      console.error("Error seeding missing Metalogik users:", error);
+    } finally {
+      metalogikUsersSeedInFlight = null;
+    }
+  })();
+
+  return metalogikUsersSeedInFlight;
 }
 
 /**
@@ -600,9 +695,13 @@ export async function resetAndSeedMetalogikUsers(): Promise<void> {
     const snapshot = await getDocs(collection(db, 'users'));
     const existingByEmail = new Map<string, UserProfile>();
     snapshot.forEach(d => {
-      const u = d.data() as UserProfile;
+      const u = { ...(d.data() as UserProfile), uid: d.id };
       if (u.email) {
-        existingByEmail.set(u.email.toLowerCase().trim(), u);
+        const emailKey = u.email.toLowerCase().trim();
+        const prev = existingByEmail.get(emailKey);
+        if (!prev || scoreUserProfilePriority(u) > scoreUserProfilePriority(prev)) {
+          existingByEmail.set(emailKey, u);
+        }
       }
     });
 
@@ -613,6 +712,7 @@ export async function resetAndSeedMetalogikUsers(): Promise<void> {
       if (existing) {
         await setDoc(doc(db, 'users', existing.uid), cleanForFirestore({
           ...existing,
+          uid: existing.uid,
           displayName: metalogikUser.name,
           permissions: metalogikUser.perms
         }), { merge: true });
@@ -686,51 +786,68 @@ export async function deleteAllJobs(): Promise<void> {
   }
 }
 
+const PURGE_CUSTOMERS_JOBS_DOC_ID = 'purge_customers_jobs_v1';
+let seedDatabaseInFlight: Promise<void> | null = null;
+
+/**
+ * Clears all customer records and operational job/worksheet/log entries.
+ */
+export async function deleteAllCustomersAndJobEntries(): Promise<void> {
+  const collectionsToClear = [
+    'customers',
+    'jobs',
+    'worksheet_entries',
+    'notifications',
+    'consumable_allocations',
+    'tool_logs',
+    'chat_messages'
+  ];
+  for (const colName of collectionsToClear) {
+    try {
+      await deleteAllDocsInCollection(colName);
+    } catch (err) {
+      console.error(`Error clearing collection ${colName}:`, err);
+    }
+  }
+}
+
+async function purgeCustomersAndJobsOnce(): Promise<void> {
+  const markerRef = doc(db, 'config', PURGE_CUSTOMERS_JOBS_DOC_ID);
+  const markerSnap = await getDoc(markerRef);
+  if (markerSnap.exists()) {
+    return;
+  }
+
+  await deleteAllCustomersAndJobEntries();
+  await setDoc(markerRef, {
+    purgedAt: new Date().toISOString(),
+    clearedCollections: [
+      'customers',
+      'jobs',
+      'worksheet_entries',
+      'notifications',
+      'consumable_allocations',
+      'tool_logs',
+      'chat_messages'
+    ]
+  });
+}
+
 // ==========================================
 // 6. DATABASE AUTO-SEEDING FOR FIRST RUN
 // ==========================================
 export async function seedDatabaseIfEmpty(): Promise<void> {
-  try {
-    // 1. Check if customers collection is empty
-    const customersSnap = await getDocs(collection(db, 'customers'));
-    if (customersSnap.empty) {
-      console.log("Seeding default customers...");
-      const defaultCustomers: Customer[] = [
-        {
-          id: 'cust-cat',
-          name: 'Caterpillar Mining Division',
-          contactPerson: 'Alex Mercer',
-          email: 'alex.mercer@catmining.com',
-          phone: '+1 555-0192',
-          address: '45 Industrial Way, Peoriana, IL',
-          createdAt: new Date().toISOString()
-        },
-        {
-          id: 'cust-an',
-          name: 'Anglo American Plat Reef',
-          contactPerson: 'Sipho Ndlovu',
-          email: 's.ndlovu@angloamerican.com',
-          phone: '+27 11 638 1111',
-          address: '55 Marshall St, Johannesburg, South Africa',
-          createdAt: new Date().toISOString()
-        },
-        {
-          id: 'cust-bw',
-          name: 'Barloworld Equipment',
-          contactPerson: 'Marthinus Coetzee',
-          email: 'mcoetzee@barloworld-eq.com',
-          phone: '+27 11 898 8500',
-          address: '10 Grader Road, Spartan, Kempton Park',
-          createdAt: new Date().toISOString()
-        }
-      ];
-      for (const cust of defaultCustomers) {
-        await setDoc(doc(db, 'customers', cust.id), cust);
-      }
-    }
+  if (seedDatabaseInFlight) {
+    return seedDatabaseInFlight;
+  }
 
-    // 1B. Check if machines collection is empty
-    const machinesSnap = await getDocs(collection(db, 'machines'));
+  seedDatabaseInFlight = (async () => {
+    try {
+      // 0. One-time purge of existing customer entries and operational job/worksheet/log entries
+      await purgeCustomersAndJobsOnce();
+
+      // 1B. Check if machines collection is empty
+      const machinesSnap = await getDocs(collection(db, 'machines'));
     if (machinesSnap.empty) {
       console.log("Seeding default machines...");
       const defaultMachines: Machine[] = [
@@ -752,25 +869,49 @@ export async function seedDatabaseIfEmpty(): Promise<void> {
             'Power Rating': '22.4 kW'
           },
           notes: 'Regular 500hr spindle calibration completed. High priority component shop machine.',
+          timesheetBooks: [
+            {
+              id: 'book-m1-301',
+              bookNumber: '301-360',
+              startPage: 301,
+              endPage: 360,
+              dateAppointed: new Date().toISOString().split('T')[0],
+              status: 'Active',
+              notes: 'Primary Haas CNC machining logbook',
+              loggedAt: new Date().toISOString()
+            }
+          ],
           createdAt: new Date().toISOString()
         },
         {
           id: 'mach-cat-02',
           machineName: 'CAT 777D Heavy Haul Spindle Rig',
           serialNumber: 'M2',
-          machineType: 'Compressor',
+          machineType: 'Lathe / Boring Rig',
           model: '777D Series',
           make: 'Caterpillar',
           customerName: 'Anglo American Plat Reef',
-          location: 'Site A - Mining Pit 3',
+          location: 'Bay 4 - Heavy Turning Shop',
           category: 'Spindle Assembly',
-          status: 'Under Repair',
+          status: 'Operational',
           specs: {
             'Payload Capacity': '100 Ton',
             'Wheel Hub Spec': 'Dual Tapered Roller',
             'Operating Voltage': '24V DC'
           },
-          notes: 'Arrived for full teardown, bearing replacement and pre-quote analysis.',
+          notes: 'Dedicated heavy lathe and hub machining station.',
+          timesheetBooks: [
+            {
+              id: 'book-m2-361',
+              bookNumber: '361-420',
+              startPage: 361,
+              endPage: 420,
+              dateAppointed: new Date().toISOString().split('T')[0],
+              status: 'Active',
+              notes: 'Secondary heavy turning logbook',
+              loggedAt: new Date().toISOString()
+            }
+          ],
           createdAt: new Date().toISOString()
         }
       ];
@@ -844,15 +985,10 @@ export async function seedDatabaseIfEmpty(): Promise<void> {
     // 3. Check if config collection is empty
     const configSnap = await getDoc(doc(db, 'config', CONFIG_DOC_ID));
     if (!configSnap.exists()) {
-      const defaultCols: CustomColumn[] = [
-        { id: 'transport_sheet_no', label: 'Transport Sheet Number', type: 'text' }
-      ];
-      await setDoc(doc(db, 'config', CONFIG_DOC_ID), { customColumns: defaultCols });
+      await setDoc(doc(db, 'config', CONFIG_DOC_ID), { customColumns: [] });
     }
 
-    // 4. Ensure sample jobs are NOT auto-seeded and clear any default sample jobs
-    // All captured jobs have been cleared as per user request.
-    // Sync notifications so any orphaned notifications from deleted jobs are purged
+    // Sync notifications with current jobs
     const currentJobs = await getJobs();
     await syncNotificationsWithJobs(currentJobs);
     
@@ -861,9 +997,885 @@ export async function seedDatabaseIfEmpty(): Promise<void> {
 
     // 5. Seed default Metalogik team users if not already present
     await seedMetalogikUsersIfMissing();
-  } catch (error) {
-    console.error("Error seeding database:", error);
+    } catch (error) {
+      console.error("Error seeding database:", error);
+    } finally {
+      seedDatabaseInFlight = null;
+    }
+  })();
+
+  return seedDatabaseInFlight;
+}
+
+const TEST_LINES_SEED_DOC_ID = 'test_lines_seed_v1';
+let testLinesSeedInFlight: Promise<{ jobsAdded: number; worksheetsAdded: number }> | null = null;
+
+/**
+ * Seeds representative sample test lines across:
+ * 1. Receiving & Inspection (Received)
+ * 2. Pre-Quote (Inspected — standard multi-item, manual component, and blocked group)
+ * 3. Job Card Creation (PreQuoted)
+ * 4. Job Enquiries (JobCardCreated waiting go-ahead, go-ahead approved, and Closed)
+ * 5. Worksheet & Reporting (WorksheetEntry logs linked to machines & go-ahead Job Cards)
+ */
+export async function seedTestLinesAllSections(force: boolean = false): Promise<{ jobsAdded: number; worksheetsAdded: number }> {
+  if (testLinesSeedInFlight && !force) {
+    return testLinesSeedInFlight;
   }
+
+  const run = async (): Promise<{ jobsAdded: number; worksheetsAdded: number }> => {
+    try {
+      if (!force) {
+        const markerSnap = await getDoc(doc(db, 'config', TEST_LINES_SEED_DOC_ID));
+        if (markerSnap.exists()) {
+          return { jobsAdded: 0, worksheetsAdded: 0 };
+        }
+      }
+
+      const today = new Date().toISOString().split('T')[0];
+      const yesterday = new Date(Date.now() - 24 * 3600 * 1000).toISOString().split('T')[0];
+      const twoDaysAgo = new Date(Date.now() - 2 * 24 * 3600 * 1000).toISOString().split('T')[0];
+      const threeDaysAgo = new Date(Date.now() - 3 * 24 * 3600 * 1000).toISOString().split('T')[0];
+      const fiveDaysAgo = new Date(Date.now() - 5 * 24 * 3600 * 1000).toISOString().split('T')[0];
+
+      // Ensure machines have timesheetBooks for Worksheet page-number resolution
+      const machinesList = await getMachines();
+      for (const m of machinesList) {
+        if (!m.timesheetBooks || m.timesheetBooks.length === 0) {
+          const isM1 = m.serialNumber === 'M1' || m.id === 'mach-haas-01';
+          const defaultBook = {
+            id: `book-${m.id}-default`,
+            bookNumber: isM1 ? '301-360' : '361-420',
+            startPage: isM1 ? 301 : 361,
+            endPage: isM1 ? 360 : 420,
+            dateAppointed: today,
+            status: 'Active',
+            notes: 'Default workshop timesheet logbook',
+            loggedAt: new Date().toISOString()
+          };
+          await setDoc(doc(db, 'machines', m.id), cleanForFirestore({
+            ...m,
+            timesheetBooks: [defaultBook],
+            updatedAt: new Date().toISOString()
+          }));
+        }
+      }
+
+      const existingJobs = await getJobs();
+      const runningJobs: Job[] = [...existingJobs];
+
+      // Helper to compute next unique PQxxxxx ID without colliding
+      const getNextPqId = () => {
+        let maxNum = 0;
+        for (const j of runningJobs) {
+          const pq = j.preQuoteDetails?.preQuoteId;
+          if (pq) {
+            const match = pq.match(/^PQ(\d+)$/i);
+            if (match) {
+              const num = parseInt(match[1], 10);
+              if (!isNaN(num) && num > maxNum) maxNum = num;
+            }
+          }
+        }
+        return `PQ${String(maxNum + 1).padStart(5, '0')}`;
+      };
+
+      const addNewJob = async (builder: (jobId: string, nextJcNum: string, nextPqId: string) => Job): Promise<Job> => {
+        const nextId = generateNextComponentId(runningJobs);
+        const nextJc = generateNextJobCardNumber(runningJobs);
+        const nextPq = getNextPqId();
+        const newJob = builder(nextId, nextJc, nextPq);
+        await saveJob(newJob);
+        runningJobs.push(newJob);
+        return newJob;
+      };
+
+      let jobsAdded = 0;
+      const hasReceived = !force && runningJobs.some(j => j.status === 'Received');
+      const hasInspected = !force && runningJobs.some(j => j.status === 'Inspected');
+      const hasPreQuoted = !force && runningJobs.some(j => j.status === 'PreQuoted');
+      const hasWaitingGoAhead = !force && runningJobs.some(j => j.status === 'JobCardCreated' && !(j.jobCardDetails?.orderNumber || j.customerOrderNo));
+      const hasGoAheadActive = !force && runningJobs.some(j => j.status === 'JobCardCreated' && Boolean(j.jobCardDetails?.orderNumber || j.customerOrderNo));
+      const hasClosed = !force && runningJobs.some(j => j.status === 'Closed');
+
+      const suffix = force && existingJobs.length > 0 ? `-T${String(existingJobs.length + 1).padStart(2, '0')}` : '';
+
+      // 1. RECEIVING & INSPECTION (status: 'Received')
+      if (!hasReceived) {
+        await addNewJob((id) => ({
+          id,
+          deliveryNoteNumber: `DN-2026-101${suffix}`,
+          customerId: 'cust-cat',
+          customerName: 'Caterpillar Mining Division',
+          customerCode: 'CAT',
+          componentType: 'Spindle',
+          modelName: '777 Rear',
+          serialNumber: 'CAT-777R-4410',
+          status: 'Received',
+          isManualComponent: false,
+          files: [],
+          dateReceived: today,
+          capturedBy: 'Receiving Desk',
+          jobCardDetails: {
+            orderNumber: '',
+            yourRef: '',
+            customerJobNumber: '',
+            dueDate: today,
+            workshopArea: ''
+          },
+          createdAt: new Date(Date.now() - 50 * 60 * 1000).toISOString(),
+          updatedAt: new Date().toISOString()
+        }));
+        jobsAdded++;
+
+        await addNewJob((id) => ({
+          id,
+          deliveryNoteNumber: `DN-2026-101${suffix}`,
+          customerId: 'cust-cat',
+          customerName: 'Caterpillar Mining Division',
+          customerCode: 'CAT',
+          componentType: 'Wheel Hub',
+          modelName: 'H100 Heavy',
+          serialNumber: 'CAT-H100-4411',
+          status: 'Received',
+          isManualComponent: false,
+          files: [],
+          dateReceived: today,
+          capturedBy: 'Receiving Desk',
+          jobCardDetails: {
+            orderNumber: '',
+            yourRef: '',
+            customerJobNumber: '',
+            dueDate: today,
+            workshopArea: ''
+          },
+          createdAt: new Date(Date.now() - 48 * 60 * 1000).toISOString(),
+          updatedAt: new Date().toISOString()
+        }));
+        jobsAdded++;
+
+        await addNewJob((id) => ({
+          id,
+          deliveryNoteNumber: `DN-2026-102${suffix}`,
+          customerId: 'cust-an',
+          customerName: 'Anglo American Plat Reef',
+          customerCode: 'AAP',
+          componentType: 'Hydraulic Lift Cylinder',
+          modelName: 'Heavy Bore 250',
+          serialNumber: 'AA-HLC-8820',
+          status: 'Received',
+          isManualComponent: true,
+          files: [],
+          dateReceived: today,
+          capturedBy: 'Receiving Desk',
+          jobCardDetails: {
+            orderNumber: '',
+            yourRef: '',
+            customerJobNumber: '',
+            dueDate: today,
+            workshopArea: ''
+          },
+          createdAt: new Date(Date.now() - 45 * 60 * 1000).toISOString(),
+          updatedAt: new Date().toISOString()
+        }));
+        jobsAdded++;
+      }
+
+      // 2. QUOTING (status: 'Inspected')
+      if (!hasInspected) {
+        // Multi-component ready delivery note (Barloworld Equipment)
+        await addNewJob((id) => ({
+          id,
+          deliveryNoteNumber: `DN-2026-103${suffix}`,
+          customerId: 'cust-bw',
+          customerName: 'Barloworld Equipment',
+          customerCode: 'BWE',
+          componentType: 'Spindle',
+          modelName: '630 Front',
+          serialNumber: 'BW-630F-3101',
+          status: 'Inspected',
+          isManualComponent: false,
+          files: [],
+          dateReceived: yesterday,
+          capturedBy: 'Receiving Desk',
+          inspectionDetails: {
+            inspectorName: 'Technical Inspector',
+            inspectedAt: today,
+            findings: 'Bearing journal shows 0.18mm scoring on outer race seat; minor thread burring on locknut collar.',
+            customerInstructions: 'Reclaim bearing journal to OEM size and verify concentricity.',
+            inspectorNotes: 'Recommend hard chrome plating and precision cylindrical grinding.'
+          },
+          jobCardDetails: {
+            orderNumber: '',
+            yourRef: '',
+            customerJobNumber: '',
+            dueDate: yesterday,
+            workshopArea: ''
+          },
+          createdAt: new Date(Date.now() - 24 * 3600 * 1000).toISOString(),
+          updatedAt: new Date().toISOString()
+        }));
+        jobsAdded++;
+
+        await addNewJob((id) => ({
+          id,
+          deliveryNoteNumber: `DN-2026-103${suffix}`,
+          customerId: 'cust-bw',
+          customerName: 'Barloworld Equipment',
+          customerCode: 'BWE',
+          componentType: 'Wheel Hub',
+          modelName: 'H50 Medium',
+          serialNumber: 'BW-H50-3102',
+          status: 'Inspected',
+          isManualComponent: false,
+          files: [],
+          dateReceived: yesterday,
+          capturedBy: 'Receiving Desk',
+          inspectionDetails: {
+            inspectorName: 'Technical Inspector',
+            inspectedAt: today,
+            findings: 'Inner bearing cup housing ovalized by 0.09mm; seal land lightly pitted.',
+            customerInstructions: 'Bore & sleeve inner cup seat and pressure test.',
+            inspectorNotes: 'Requires CNC machining and bearing seat inspection.'
+          },
+          jobCardDetails: {
+            orderNumber: '',
+            yourRef: '',
+            customerJobNumber: '',
+            dueDate: yesterday,
+            workshopArea: ''
+          },
+          createdAt: new Date(Date.now() - 23 * 3600 * 1000).toISOString(),
+          updatedAt: new Date().toISOString()
+        }));
+        jobsAdded++;
+
+        // Manual / unlisted component ready to quote (no linked pricing matrix)
+        await addNewJob((id) => ({
+          id,
+          deliveryNoteNumber: `DN-2026-104${suffix}`,
+          customerId: 'cust-cat',
+          customerName: 'Caterpillar Mining Division',
+          customerCode: 'CAT',
+          componentType: 'Planetary Gearbox',
+          modelName: 'Series G-450',
+          serialNumber: 'CAT-PG-9012',
+          status: 'Inspected',
+          isManualComponent: true,
+          files: [],
+          dateReceived: yesterday,
+          capturedBy: 'Receiving Desk',
+          inspectionDetails: {
+            inspectorName: 'Technical Inspector',
+            inspectedAt: today,
+            findings: 'Sun gear shaft spline wear detected; carrier pin bores out of tolerance.',
+            customerInstructions: 'Strip, NDT inspect carrier housing, supply new pins & re-bush bores.',
+            inspectorNotes: 'Manual component — steps and pricing to be entered manually by estimator.'
+          },
+          jobCardDetails: {
+            orderNumber: '',
+            yourRef: '',
+            customerJobNumber: '',
+            dueDate: yesterday,
+            workshopArea: ''
+          },
+          createdAt: new Date(Date.now() - 22 * 3600 * 1000).toISOString(),
+          updatedAt: new Date().toISOString()
+        }));
+        jobsAdded++;
+
+        // Mixed consignment (1 Inspected + 1 Received) to exercise Blocked tab in Quoting + extra line in Inspection
+        await addNewJob((id) => ({
+          id,
+          deliveryNoteNumber: `DN-2026-105${suffix}`,
+          customerId: 'cust-an',
+          customerName: 'Anglo American Plat Reef',
+          customerCode: 'AAP',
+          componentType: 'Spindle',
+          modelName: '930 Standard',
+          serialNumber: 'AA-930S-2041',
+          status: 'Inspected',
+          isManualComponent: false,
+          files: [],
+          dateReceived: yesterday,
+          capturedBy: 'Receiving Desk',
+          inspectionDetails: {
+            inspectorName: 'Technical Inspector',
+            inspectedAt: today,
+            findings: 'Awaiting companion hub on same delivery note to finish inspection.',
+            customerInstructions: 'Full crack test and chrome build-up.',
+            inspectorNotes: 'Paired with Wheel Hub on DN-2026-105.'
+          },
+          jobCardDetails: {
+            orderNumber: '',
+            yourRef: '',
+            customerJobNumber: '',
+            dueDate: yesterday,
+            workshopArea: ''
+          },
+          createdAt: new Date(Date.now() - 21 * 3600 * 1000).toISOString(),
+          updatedAt: new Date().toISOString()
+        }));
+        jobsAdded++;
+
+        await addNewJob((id) => ({
+          id,
+          deliveryNoteNumber: `DN-2026-105${suffix}`,
+          customerId: 'cust-an',
+          customerName: 'Anglo American Plat Reef',
+          customerCode: 'AAP',
+          componentType: 'Wheel Hub',
+          modelName: 'H20 Light',
+          serialNumber: 'AA-H20-2042',
+          status: 'Received',
+          isManualComponent: false,
+          files: [],
+          dateReceived: yesterday,
+          capturedBy: 'Receiving Desk',
+          jobCardDetails: {
+            orderNumber: '',
+            yourRef: '',
+            customerJobNumber: '',
+            dueDate: yesterday,
+            workshopArea: ''
+          },
+          createdAt: new Date(Date.now() - 20 * 3600 * 1000).toISOString(),
+          updatedAt: new Date().toISOString()
+        }));
+        jobsAdded++;
+      }
+
+      // 3. JOB CARDS QUEUE (status: 'PreQuoted' — waiting Job Card creation)
+      if (!hasPreQuoted) {
+        await addNewJob((id, _jc, pqId) => ({
+          id,
+          deliveryNoteNumber: `DN-2026-106${suffix}`,
+          customerId: 'cust-bw',
+          customerName: 'Barloworld Equipment',
+          customerCode: 'BWE',
+          componentType: 'Spindle',
+          modelName: '930 Standard',
+          serialNumber: 'BW-930S-5501',
+          status: 'PreQuoted',
+          isManualComponent: false,
+          files: [],
+          dateReceived: twoDaysAgo,
+          capturedBy: 'Receiving Desk',
+          inspectionDetails: {
+            inspectorName: 'Technical Inspector',
+            inspectedAt: yesterday,
+            findings: 'Main bearing land scored 0.25mm; flange face runout 0.06mm.',
+            customerInstructions: 'Grind flange true, chrome plate & finish grind bearing land.',
+            inspectorNotes: 'Urgent mine haul truck turnaround.'
+          },
+          preQuoteDetails: {
+            preQuoteId: pqId,
+            steps: [
+              { stepName: `${id} - Sandblasting`, price: 180, quantity: 1 },
+              { stepName: `${id} - Crack Detection`, price: 300, quantity: 1 },
+              { stepName: `${id} - Hard Chrome Plating`, price: 1500, quantity: 1 },
+              { stepName: `${id} - Precision Grinding`, price: 500, quantity: 1 },
+              { stepName: `${id} - Final Micro Inspection`, price: 120, quantity: 1 }
+            ],
+            totalCost: 2600,
+            quotedAt: today,
+            quotedBy: 'Estimating Desk'
+          },
+          jobCardDetails: {
+            orderNumber: '',
+            yourRef: '',
+            customerJobNumber: '',
+            dueDate: twoDaysAgo,
+            workshopArea: ''
+          },
+          createdAt: new Date(Date.now() - 40 * 3600 * 1000).toISOString(),
+          updatedAt: new Date().toISOString()
+        }));
+        jobsAdded++;
+
+        await addNewJob((id, _jc, pqId) => ({
+          id,
+          deliveryNoteNumber: `DN-2026-107${suffix}`,
+          customerId: 'cust-cat',
+          customerName: 'Caterpillar Mining Division',
+          customerCode: 'CAT',
+          componentType: 'Wheel Hub',
+          modelName: 'H100 Heavy',
+          serialNumber: 'CAT-H100-5502',
+          status: 'PreQuoted',
+          isManualComponent: false,
+          files: [],
+          dateReceived: twoDaysAgo,
+          capturedBy: 'Receiving Desk',
+          inspectionDetails: {
+            inspectorName: 'Technical Inspector',
+            inspectedAt: yesterday,
+            findings: '2 damaged wheel stud threads; outer race housing worn.',
+            customerInstructions: 'Re-tap studs, sleeve outer race, balance & paint.',
+            inspectorNotes: 'Standard H100 hub rebuild scope.'
+          },
+          preQuoteDetails: {
+            preQuoteId: pqId,
+            steps: [
+              { stepName: `${id} - Degreasing & Prep`, price: 80, quantity: 1 },
+              { stepName: `${id} - CNC Machining`, price: 600, quantity: 1 },
+              { stepName: `${id} - Bearing Seat Inspection`, price: 150, quantity: 1 },
+              { stepName: `${id} - Final Spray Painting`, price: 150, quantity: 1 }
+            ],
+            totalCost: 980,
+            quotedAt: today,
+            quotedBy: 'Estimating Desk'
+          },
+          jobCardDetails: {
+            orderNumber: '',
+            yourRef: '',
+            customerJobNumber: '',
+            dueDate: twoDaysAgo,
+            workshopArea: ''
+          },
+          createdAt: new Date(Date.now() - 38 * 3600 * 1000).toISOString(),
+          updatedAt: new Date().toISOString()
+        }));
+        jobsAdded++;
+      }
+
+      // 4A. JOB ENQUIRIES — WAITING GO-AHEAD (status: 'JobCardCreated', no orderNumber)
+      if (!hasWaitingGoAhead) {
+        await addNewJob((id, jcNum, pqId) => ({
+          id,
+          deliveryNoteNumber: `DN-2026-108${suffix}`,
+          customerId: 'cust-cat',
+          customerName: 'Caterpillar Mining Division',
+          customerCode: 'CAT',
+          componentType: 'Spindle',
+          modelName: '777 Rear',
+          serialNumber: 'CAT-777R-6101',
+          status: 'JobCardCreated',
+          isManualComponent: false,
+          files: [],
+          dateReceived: threeDaysAgo,
+          capturedBy: 'Receiving Desk',
+          inspectionDetails: {
+            inspectorName: 'Technical Inspector',
+            inspectedAt: twoDaysAgo,
+            findings: 'Bearing journal wear 0.15mm; dust seal groove corroded.',
+            customerInstructions: 'Reclaim bearing journal and polish seal diameter.',
+            inspectorNotes: 'Awaiting customer purchase order before machining starts.'
+          },
+          preQuoteDetails: {
+            preQuoteId: pqId,
+            steps: [
+              { stepName: `${id} - Sandblasting`, price: 150, quantity: 1 },
+              { stepName: `${id} - Crack Detection`, price: 250, quantity: 1 },
+              { stepName: `${id} - Hard Chrome Plating`, price: 1200, quantity: 1 },
+              { stepName: `${id} - Precision Grinding`, price: 450, quantity: 1 },
+              { stepName: `${id} - Final Micro Inspection`, price: 100, quantity: 1 }
+            ],
+            totalCost: 2150,
+            quotedAt: twoDaysAgo,
+            quotedBy: 'Estimating Desk'
+          },
+          jobCardDetails: {
+            jobCardNumber: jcNum,
+            assignedTechnician: '2604 EDWARD',
+            scheduledDate: today,
+            requiredParts: 'Oil seal kit, locknut tab washer',
+            instructions: 'Hold on machining bench pending PO number from Caterpillar buyer.',
+            jobCardCreatedAt: yesterday,
+            jobCardCreatedBy: 'Production Planner',
+            orderNumber: '',
+            yourRef: 'RFQ-CAT-772',
+            customerJobNumber: '',
+            dueDate: today,
+            workshopArea: 'Bay 2'
+          },
+          createdAt: new Date(Date.now() - 72 * 3600 * 1000).toISOString(),
+          updatedAt: new Date().toISOString()
+        }));
+        jobsAdded++;
+
+        await addNewJob((id, jcNum, pqId) => ({
+          id,
+          deliveryNoteNumber: `DN-2026-109${suffix}`,
+          customerId: 'cust-an',
+          customerName: 'Anglo American Plat Reef',
+          customerCode: 'AAP',
+          componentType: 'Wheel Hub',
+          modelName: 'H50 Medium',
+          serialNumber: 'AA-H50-6102',
+          status: 'JobCardCreated',
+          isManualComponent: false,
+          files: [],
+          dateReceived: threeDaysAgo,
+          capturedBy: 'Receiving Desk',
+          inspectionDetails: {
+            inspectorName: 'Technical Inspector',
+            inspectedAt: twoDaysAgo,
+            findings: 'Outer bearing race spun in housing; flange mounting holes elongated.',
+            customerInstructions: 'Machine oversized bore, shrink fit steel sleeve and finish bore.',
+            inspectorNotes: 'Quote sent to Anglo procurement.'
+          },
+          preQuoteDetails: {
+            preQuoteId: pqId,
+            steps: [
+              { stepName: `${id} - Degreasing & Prep`, price: 60, quantity: 1 },
+              { stepName: `${id} - CNC Machining`, price: 450, quantity: 1 },
+              { stepName: `${id} - Bearing Seat Inspection`, price: 120, quantity: 1 },
+              { stepName: `${id} - Final Spray Painting`, price: 120, quantity: 1 }
+            ],
+            totalCost: 750,
+            quotedAt: twoDaysAgo,
+            quotedBy: 'Estimating Desk'
+          },
+          jobCardDetails: {
+            jobCardNumber: jcNum,
+            assignedTechnician: '1042 PIETER',
+            scheduledDate: today,
+            requiredParts: 'EN19 sleeve blank',
+            instructions: 'Awaiting official Go-Ahead order number.',
+            jobCardCreatedAt: yesterday,
+            jobCardCreatedBy: 'Production Planner',
+            orderNumber: '',
+            yourRef: 'ENQ-AAP-119',
+            customerJobNumber: '',
+            dueDate: today,
+            workshopArea: 'Bay 4'
+          },
+          createdAt: new Date(Date.now() - 70 * 3600 * 1000).toISOString(),
+          updatedAt: new Date().toISOString()
+        }));
+        jobsAdded++;
+      }
+
+      // 4B. JOB ENQUIRIES — GO-AHEAD APPROVED (Active in Workshop & feeds Worksheet dropdown!)
+      const goAheadCreatedJobs: Job[] = [];
+      if (!hasGoAheadActive) {
+        const jcGo1 = await addNewJob((id, jcNum, pqId) => ({
+          id,
+          deliveryNoteNumber: `DN-2026-110${suffix}`,
+          customerId: 'cust-bw',
+          customerName: 'Barloworld Equipment',
+          customerCode: 'BWE',
+          customerOrderNo: 'PO-88412',
+          purchaseOrderNumber: 'PO-88412',
+          customerJobNo: 'CJ-9012',
+          componentType: 'Spindle',
+          modelName: '777 Rear',
+          serialNumber: 'BW-777R-7001',
+          status: 'JobCardCreated',
+          isManualComponent: false,
+          files: [],
+          dateReceived: threeDaysAgo,
+          capturedBy: 'Receiving Desk',
+          inspectionDetails: {
+            inspectorName: 'Technical Inspector',
+            inspectedAt: twoDaysAgo,
+            findings: 'Both taper roller bearing seats undersized by 0.14mm; minor end-cap thread damage.',
+            customerInstructions: 'Reclaim to OEM specification, chase threads, supply test certificate.',
+            inspectorNotes: 'Approved by customer — urgent turnaround.'
+          },
+          preQuoteDetails: {
+            preQuoteId: pqId,
+            steps: [
+              { stepName: `${id} - Sandblasting`, price: 150, quantity: 1 },
+              { stepName: `${id} - Crack Detection`, price: 250, quantity: 1 },
+              { stepName: `${id} - Hard Chrome Plating`, price: 1200, quantity: 1 },
+              { stepName: `${id} - Precision Grinding`, price: 450, quantity: 1 },
+              { stepName: `${id} - Final Micro Inspection`, price: 100, quantity: 1 }
+            ],
+            totalCost: 2150,
+            quotedAt: twoDaysAgo,
+            quotedBy: 'Estimating Desk'
+          },
+          jobCardDetails: {
+            jobCardNumber: jcNum,
+            assignedTechnician: '2604 EDWARD',
+            scheduledDate: yesterday,
+            requiredParts: 'Chromic acid bath, O-ring seal set',
+            instructions: 'Priority machining — keep tolerance within +0.015 / -0.000 mm.',
+            jobCardCreatedAt: yesterday,
+            jobCardCreatedBy: 'Production Planner',
+            orderNumber: 'PO-88412',
+            yourRef: 'REF-BW-441',
+            customerJobNumber: 'CJ-9012',
+            dueDate: today,
+            workshopArea: 'Bay 1'
+          },
+          createdAt: new Date(Date.now() - 80 * 3600 * 1000).toISOString(),
+          updatedAt: new Date().toISOString()
+        }));
+        goAheadCreatedJobs.push(jcGo1);
+        jobsAdded++;
+
+        const jcGo2 = await addNewJob((id, jcNum, pqId) => ({
+          id,
+          deliveryNoteNumber: `DN-2026-111${suffix}`,
+          customerId: 'cust-cat',
+          customerName: 'Caterpillar Mining Division',
+          customerCode: 'CAT',
+          customerOrderNo: 'PO-88495',
+          purchaseOrderNumber: 'PO-88495',
+          customerJobNo: 'CJ-9044',
+          componentType: 'Wheel Hub',
+          modelName: 'H100 Heavy',
+          serialNumber: 'CAT-H100-7002',
+          status: 'JobCardCreated',
+          isManualComponent: false,
+          files: [],
+          dateReceived: threeDaysAgo,
+          capturedBy: 'Receiving Desk',
+          inspectionDetails: {
+            inspectorName: 'Technical Inspector',
+            inspectedAt: twoDaysAgo,
+            findings: 'Bearing bore worn +0.12mm; hub face requires skimming.',
+            customerInstructions: 'Skim mounting face, CNC bore & fit sleeve, pressure check.',
+            inspectorNotes: 'PO received — active on Bay 2 lathe.'
+          },
+          preQuoteDetails: {
+            preQuoteId: pqId,
+            steps: [
+              { stepName: `${id} - Degreasing & Prep`, price: 80, quantity: 1 },
+              { stepName: `${id} - CNC Machining`, price: 600, quantity: 1 },
+              { stepName: `${id} - Bearing Seat Inspection`, price: 150, quantity: 1 },
+              { stepName: `${id} - Final Spray Painting`, price: 150, quantity: 1 }
+            ],
+            totalCost: 980,
+            quotedAt: twoDaysAgo,
+            quotedBy: 'Estimating Desk'
+          },
+          jobCardDetails: {
+            jobCardNumber: jcNum,
+            assignedTechnician: '1042 PIETER',
+            scheduledDate: yesterday,
+            requiredParts: 'Bearing cup sleeve, CAT yellow enamel',
+            instructions: 'Check dial gauge runout < 0.02mm after sleeve finish boring.',
+            jobCardCreatedAt: yesterday,
+            jobCardCreatedBy: 'Production Planner',
+            orderNumber: 'PO-88495',
+            yourRef: 'REF-CAT-918',
+            customerJobNumber: 'CJ-9044',
+            dueDate: today,
+            workshopArea: 'Bay 2'
+          },
+          createdAt: new Date(Date.now() - 78 * 3600 * 1000).toISOString(),
+          updatedAt: new Date().toISOString()
+        }));
+        goAheadCreatedJobs.push(jcGo2);
+        jobsAdded++;
+      }
+
+      // 4C. JOB ENQUIRIES — CLOSED & ARCHIVED (status: 'Closed')
+      if (!hasClosed) {
+        await addNewJob((id, jcNum, pqId) => ({
+          id,
+          deliveryNoteNumber: `DN-2026-112${suffix}`,
+          customerId: 'cust-an',
+          customerName: 'Anglo American Plat Reef',
+          customerCode: 'AAP',
+          customerOrderNo: 'PO-87901',
+          purchaseOrderNumber: 'PO-87901',
+          customerJobNo: 'CJ-8871',
+          componentType: 'Spindle',
+          modelName: '630 Front',
+          serialNumber: 'AA-630F-5009',
+          status: 'Closed',
+          isManualComponent: false,
+          files: [],
+          dateReceived: fiveDaysAgo,
+          capturedBy: 'Receiving Desk',
+          inspectionDetails: {
+            inspectorName: 'Technical Inspector',
+            inspectedAt: threeDaysAgo,
+            findings: 'Front seal journal scored; slight keyway burring.',
+            customerInstructions: 'Reclaim journal, dress keyway, NDT clear.',
+            inspectorNotes: 'Completed and released.'
+          },
+          preQuoteDetails: {
+            preQuoteId: pqId,
+            steps: [
+              { stepName: `${id} - Sandblasting`, price: 120, quantity: 1 },
+              { stepName: `${id} - Crack Detection`, price: 200, quantity: 1 },
+              { stepName: `${id} - Hard Chrome Plating`, price: 950, quantity: 1 },
+              { stepName: `${id} - Precision Grinding`, price: 400, quantity: 1 },
+              { stepName: `${id} - Final Micro Inspection`, price: 100, quantity: 1 }
+            ],
+            totalCost: 1770,
+            quotedAt: threeDaysAgo,
+            quotedBy: 'Estimating Desk'
+          },
+          jobCardDetails: {
+            jobCardNumber: jcNum,
+            assignedTechnician: '2604 EDWARD',
+            scheduledDate: twoDaysAgo,
+            requiredParts: 'Front seal kit',
+            instructions: 'Final micrometer sheet signed off.',
+            jobCardCreatedAt: twoDaysAgo,
+            jobCardCreatedBy: 'Production Planner',
+            orderNumber: 'PO-87901',
+            yourRef: 'REF-AAP-302',
+            customerJobNumber: 'CJ-8871',
+            dueDate: yesterday,
+            workshopArea: 'Bay 1'
+          },
+          closingDetails: {
+            closedAt: yesterday,
+            closedBy: 'Quality Controller',
+            closingNotes: 'All dimensions verified within OEM tolerance. Dispatched with QC pack.',
+            qualityReleaseSign: 'QC-RELEASE-2026',
+            closeReason: 'completed'
+          },
+          createdAt: new Date(Date.now() - 120 * 3600 * 1000).toISOString(),
+          updatedAt: new Date().toISOString()
+        }));
+        jobsAdded++;
+      }
+
+      // 5. WORKSHEET ENTRIES (Daily Machine Timesheet Logs)
+      const existingWorksheets = await getWorksheetEntries();
+      let worksheetsAdded = 0;
+
+      if (existingWorksheets.length === 0 || force) {
+        const refreshedMachines = await getMachines();
+        const m1 = refreshedMachines.find(m => m.serialNumber === 'M1' || m.id === 'mach-haas-01') || refreshedMachines[0];
+        const m2 = refreshedMachines.find(m => m.serialNumber === 'M2' || m.id === 'mach-cat-02') || refreshedMachines[1] || m1;
+
+        const targetGoAheadJobs = goAheadCreatedJobs.length >= 2
+          ? goAheadCreatedJobs
+          : runningJobs.filter(j => j.status === 'JobCardCreated' && Boolean(j.jobCardDetails?.orderNumber || j.customerOrderNo));
+
+        const primaryJob = targetGoAheadJobs[0] || runningJobs.find(j => j.jobCardDetails?.jobCardNumber);
+        const secondaryJob = targetGoAheadJobs[1] || primaryJob;
+
+        const jobNo1 = primaryJob?.jobCardDetails?.jobCardNumber || primaryJob?.id || 'J00003';
+        const jobNo2 = secondaryJob?.jobCardDetails?.jobCardNumber || secondaryJob?.id || 'J00004';
+        const idOffset = force ? `-${Date.now()}` : '';
+
+        const seedWorksheets: WorksheetEntry[] = [
+          {
+            id: `ws-seed-01${idOffset}`,
+            pageNumber: 301,
+            bookNumber: m1?.timesheetBooks?.[0]?.bookNumber || '301-360',
+            machineId: m1?.id || 'mach-haas-01',
+            machineSerialNumber: m1?.serialNumber || 'M1',
+            machineName: m1?.machineName || '5-Axis CNC Milling Center',
+            clockNumber: '2604',
+            operatorName: 'EDWARD',
+            jobDate: yesterday,
+            jobNumber: jobNo1,
+            startTime: '07:30',
+            endTime: '09:30',
+            durationMinutes: 120,
+            durationHours: 2.0,
+            operation: 'Sandblasting',
+            notes: 'Removed old corrosion and prepped spindle shaft surfaces.',
+            capturedBy: 'Workshop Admin',
+            createdAt: new Date(Date.now() - 26 * 3600 * 1000).toISOString()
+          },
+          {
+            id: `ws-seed-02${idOffset}`,
+            pageNumber: 302,
+            bookNumber: m1?.timesheetBooks?.[0]?.bookNumber || '301-360',
+            machineId: m1?.id || 'mach-haas-01',
+            machineSerialNumber: m1?.serialNumber || 'M1',
+            machineName: m1?.machineName || '5-Axis CNC Milling Center',
+            clockNumber: '2604',
+            operatorName: 'EDWARD',
+            jobDate: yesterday,
+            jobNumber: jobNo1,
+            startTime: '09:45',
+            endTime: '11:45',
+            durationMinutes: 120,
+            durationHours: 2.0,
+            operation: 'Crack Detection',
+            notes: 'MPI dye penetrant check passed with zero hairline fractures.',
+            capturedBy: 'Workshop Admin',
+            createdAt: new Date(Date.now() - 24 * 3600 * 1000).toISOString()
+          },
+          {
+            id: `ws-seed-03${idOffset}`,
+            pageNumber: 303,
+            bookNumber: m1?.timesheetBooks?.[0]?.bookNumber || '301-360',
+            machineId: m1?.id || 'mach-haas-01',
+            machineSerialNumber: m1?.serialNumber || 'M1',
+            machineName: m1?.machineName || '5-Axis CNC Milling Center',
+            clockNumber: '1042',
+            operatorName: 'PIETER',
+            jobDate: today,
+            jobNumber: jobNo1,
+            startTime: '07:30',
+            endTime: '11:00',
+            durationMinutes: 210,
+            durationHours: 3.5,
+            operation: 'Precision Grinding',
+            notes: 'Finish ground bearing journals to +0.010mm OEM clearance.',
+            capturedBy: 'Workshop Admin',
+            createdAt: new Date(Date.now() - 4 * 3600 * 1000).toISOString()
+          },
+          {
+            id: `ws-seed-04${idOffset}`,
+            pageNumber: 361,
+            bookNumber: m2?.timesheetBooks?.[0]?.bookNumber || '361-420',
+            machineId: m2?.id || 'mach-cat-02',
+            machineSerialNumber: m2?.serialNumber || 'M2',
+            machineName: m2?.machineName || 'CAT 777D Heavy Haul Spindle Rig',
+            clockNumber: '1042',
+            operatorName: 'PIETER',
+            jobDate: yesterday,
+            jobNumber: jobNo2,
+            startTime: '12:30',
+            endTime: '14:00',
+            durationMinutes: 90,
+            durationHours: 1.5,
+            operation: 'Degreasing & Prep',
+            notes: 'Hot solvent wash and stripped old hub bearing races.',
+            capturedBy: 'Workshop Admin',
+            createdAt: new Date(Date.now() - 20 * 3600 * 1000).toISOString()
+          },
+          {
+            id: `ws-seed-05${idOffset}`,
+            pageNumber: 362,
+            bookNumber: m2?.timesheetBooks?.[0]?.bookNumber || '361-420',
+            machineId: m2?.id || 'mach-cat-02',
+            machineSerialNumber: m2?.serialNumber || 'M2',
+            machineName: m2?.machineName || 'CAT 777D Heavy Haul Spindle Rig',
+            clockNumber: '2604',
+            operatorName: 'EDWARD',
+            jobDate: today,
+            jobNumber: jobNo2,
+            startTime: '08:00',
+            endTime: '13:30',
+            durationMinutes: 330,
+            durationHours: 5.5,
+            operation: 'CNC Machining',
+            notes: 'Bored oversized bearing seat and machined shrink-fit steel sleeve.',
+            capturedBy: 'Workshop Admin',
+            createdAt: new Date(Date.now() - 2 * 3600 * 1000).toISOString()
+          }
+        ];
+
+        for (const ws of seedWorksheets) {
+          await saveWorksheetEntry(ws);
+          worksheetsAdded++;
+        }
+      }
+
+      await setDoc(doc(db, 'config', TEST_LINES_SEED_DOC_ID), {
+        seededAt: new Date().toISOString(),
+        jobsAdded,
+        worksheetsAdded
+      });
+
+      return { jobsAdded, worksheetsAdded };
+    } catch (err) {
+      console.error("Error seeding test lines across sections:", err);
+      return { jobsAdded: 0, worksheetsAdded: 0 };
+    } finally {
+      testLinesSeedInFlight = null;
+    }
+  };
+
+  testLinesSeedInFlight = run();
+  return testLinesSeedInFlight;
 }
 
 // ==========================================
@@ -1358,7 +2370,12 @@ export function subscribeCustomColumns(onUpdate: (cols: CustomColumn[]) => void)
   return onSnapshot(doc(db, 'config', CONFIG_DOC_ID), (snapshot) => {
     if (snapshot.exists()) {
       const cols = (snapshot.data().customColumns as CustomColumn[]) || [];
-      onUpdate(cols.filter(c => c.id !== 'damage_severity' && c.label !== 'Damage Severity Level'));
+      onUpdate(cols.filter(c => 
+        c.id !== 'damage_severity' && 
+        c.label !== 'Damage Severity Level' &&
+        c.id !== 'transport_sheet_no' &&
+        !c.label?.toLowerCase().includes('transport')
+      ));
     }
   }, (error) => {
     handleFirestoreError(error, OperationType.GET, path);
@@ -1395,10 +2412,10 @@ export function subscribeUsers(onUpdate: (users: UserProfile[]) => void): () => 
   const path = 'users';
   return onSnapshot(collection(db, path), (snapshot) => {
     const list: UserProfile[] = [];
-    snapshot.forEach(doc => {
-      list.push(doc.data() as UserProfile);
+    snapshot.forEach(d => {
+      list.push({ ...(d.data() as UserProfile), uid: d.id });
     });
-    onUpdate(list);
+    onUpdate(normalizeAndDedupeUsers(list));
   }, (error) => {
     handleFirestoreError(error, OperationType.GET, path);
   });

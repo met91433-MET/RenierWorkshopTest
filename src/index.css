@@ -92,6 +92,23 @@ body {
     page: landscape-page; /* Instructs browser to print in landscape */
   }
 
+  /* Page 2 Turned 90° so horizontal machining log fits exactly on portrait A4 sheet */
+  .print-page-turned {
+    page-break-after: avoid;
+    page-break-inside: avoid;
+    width: 210mm !important;
+    height: 297mm !important;
+    min-height: 297mm !important;
+    max-height: 297mm !important;
+    box-sizing: border-box !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    position: relative !important;
+    background: white !important;
+    overflow: hidden !important;
+    page: auto; /* Portrait page so standard printers handle both pages as identical A4 sheets */
+  }
+
   /* Force background colors and borders in prints */
   * {
     -webkit-print-color-adjust: exact !important;

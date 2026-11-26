@@ -12,7 +12,11 @@ import {
   Image as ImageIcon, 
   HelpCircle,
   FileSpreadsheet,
-  Camera
+  Camera,
+  Edit3,
+  Wrench,
+  X,
+  RotateCcw
 } from 'lucide-react';
 
 interface ReceivingViewProps {
@@ -29,11 +33,7 @@ interface TempJobItem {
   modelName: string;
   serialNumber: string; // Part Number
   files: JobFile[];
-  orderNumber?: string;
-  yourRef?: string;
-  customerJobNumber?: string;
-  dueDate?: string;
-  workshopArea?: string;
+  isManualEntry?: boolean;
 }
 
 export default function ReceivingView({
@@ -52,45 +52,33 @@ export default function ReceivingView({
   const [customFieldValues, setCustomFieldValues] = useState<{ [colId: string]: string }>({});
 
   const getDefaultDueDate = (fromDateStr?: string) => {
-    const base = fromDateStr ? new Date(fromDateStr) : new Date();
-    if (isNaN(base.getTime())) {
-      const fallback = new Date();
-      fallback.setMonth(fallback.getMonth() + 1);
-      return fallback.toISOString().split('T')[0];
-    }
-    base.setMonth(base.getMonth() + 1);
-    return base.toISOString().split('T')[0];
+    return fromDateStr || new Date().toISOString().split('T')[0];
   };
 
   // Modular jobs inside this delivery
-  const [jobItems, setJobItems] = useState<TempJobItem[]>(() => {
-    const defaultType = componentsList[0]?.id || componentsList[0]?.name || 'Spindle';
-    const firstComp = componentsList.find(c => c.id === defaultType || c.name === defaultType) || componentsList[0];
-    const defaultModel = firstComp?.models[0] || '';
-    return [{ 
-      componentType: defaultType, 
-      modelName: defaultModel, 
+  const [jobItems, setJobItems] = useState<TempJobItem[]>([
+    { 
+      componentType: '', 
+      modelName: '', 
       serialNumber: '', 
       files: [],
-      orderNumber: '',
-      yourRef: 'NONE',
-      customerJobNumber: 'NONE',
-      dueDate: getDefaultDueDate(new Date().toISOString().split('T')[0]),
-      workshopArea: '9B'
-    }];
-  });
+      isManualEntry: false
+    }
+  ]);
 
-  // Sync componentType with componentsList when component matrices load or update
+  // Sync componentType with componentsList when component matrices load or update (excluding manual entries or unselected empty state)
   React.useEffect(() => {
     if (componentsList && componentsList.length > 0) {
       setJobItems(prev => prev.map(item => {
+        if (item.isManualEntry || !item.componentType) {
+          return item;
+        }
         const matched = componentsList.find(c => c.id === item.componentType || c.name === item.componentType);
         if (!matched) {
-          const firstComp = componentsList[0];
           return {
             ...item,
-            componentType: firstComp.id || firstComp.name,
-            modelName: firstComp.models[0] || ''
+            componentType: '',
+            modelName: ''
           };
         }
         return item;
@@ -105,6 +93,11 @@ export default function ReceivingView({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isCameraModalOpen, setIsCameraModalOpen] = useState(false);
   const [cameraTarget, setCameraTarget] = useState<{ isDeliveryLevel: boolean; jobIdx?: number; categoryName?: string } | null>(null);
+
+  // Manual component entry popup modal state
+  const [manualModalJobIdx, setManualModalJobIdx] = useState<number | null>(null);
+  const [manualComponentInput, setManualComponentInput] = useState('');
+  const [manualModelInput, setManualModelInput] = useState('');
 
   // Helper to process array of Files
   const processFilesList = async (
@@ -157,22 +150,14 @@ export default function ReceivingView({
   };
 
   const addJobItem = () => {
-    const defaultType = componentsList[0]?.id || componentsList[0]?.name || 'Spindle';
-    const firstComp = componentsList.find(c => c.id === defaultType || c.name === defaultType) || componentsList[0];
-    const defaultModel = firstComp?.models[0] || '';
-
     setJobItems(prev => [
       ...prev,
       { 
-        componentType: defaultType, 
-        modelName: defaultModel, 
+        componentType: '', 
+        modelName: '', 
         serialNumber: '', 
         files: [],
-        orderNumber: '',
-        yourRef: 'NONE',
-        customerJobNumber: 'NONE',
-        dueDate: getDefaultDueDate(dateReceived),
-        workshopArea: '9B'
+        isManualEntry: false
       }
     ]);
   };
@@ -187,11 +172,84 @@ export default function ReceivingView({
       const updated = [...prev];
       if (field === 'componentType') {
         updated[idx].componentType = value;
-        // Reset model select to first model of this selected component
-        const comp = componentsList.find(c => c.id === value || c.name === value);
-        updated[idx].modelName = comp?.models[0] || '';
+        // When picking component in dropdown mode, reset model to unselected ("Model")
+        if (!updated[idx].isManualEntry) {
+          updated[idx].modelName = '';
+        }
       } else {
         (updated[idx] as any)[field] = value;
+      }
+      return updated;
+    });
+  };
+
+  // When Add Manually is clicked: immediately grey out component type and model on the card, and open popup
+  const openManualModal = (idx: number) => {
+    setJobItems(prev => {
+      const updated = [...prev];
+      updated[idx].isManualEntry = true;
+      return updated;
+    });
+
+    setManualModalJobIdx(idx);
+    setManualComponentInput(jobItems[idx].componentType || '');
+    setManualModelInput(jobItems[idx].modelName || '');
+  };
+
+  const closeManualModal = () => {
+    if (manualModalJobIdx !== null) {
+      const idx = manualModalJobIdx;
+      // If receiver cancels without setting values and item has no valid component/model, un-grey dropdowns
+      if (!jobItems[idx].componentType?.trim() && !jobItems[idx].modelName?.trim()) {
+        setJobItems(prev => {
+          const updated = [...prev];
+          updated[idx].isManualEntry = false;
+          return updated;
+        });
+      }
+    }
+    setManualModalJobIdx(null);
+    setManualComponentInput('');
+    setManualModelInput('');
+  };
+
+  const handleApplyManualModal = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (manualModalJobIdx === null) return;
+    const idx = manualModalJobIdx;
+
+    if (!manualComponentInput.trim()) {
+      alert("Please enter a Component Type.");
+      return;
+    }
+    if (!manualModelInput.trim()) {
+      alert("Please enter a Model.");
+      return;
+    }
+
+    setJobItems(prev => {
+      const updated = [...prev];
+      updated[idx].isManualEntry = true;
+      updated[idx].componentType = manualComponentInput.trim();
+      updated[idx].modelName = manualModelInput.trim();
+      return updated;
+    });
+
+    setManualModalJobIdx(null);
+    setManualComponentInput('');
+    setManualModelInput('');
+  };
+
+  const resetToDropdowns = (idx: number) => {
+    setJobItems(prev => {
+      const updated = [...prev];
+      updated[idx].isManualEntry = false;
+      const matchedComp = componentsList.find(c => c.id === updated[idx].componentType || c.name === updated[idx].componentType);
+      if (!matchedComp) {
+        updated[idx].componentType = '';
+        updated[idx].modelName = '';
+      } else if (!matchedComp.models.includes(updated[idx].modelName)) {
+        updated[idx].modelName = '';
       }
       return updated;
     });
@@ -208,10 +266,23 @@ export default function ReceivingView({
       return;
     }
 
+    for (let i = 0; i < jobItems.length; i++) {
+      const item = jobItems[i];
+      if (!item.componentType?.trim()) {
+        alert(`Please select or enter a Component Type for Component Job #${i + 1}.`);
+        return;
+      }
+      if (!item.modelName?.trim()) {
+        alert(`Please select or enter a Model for Component Job #${i + 1}.`);
+        return;
+      }
+    }
+
     setIsSubmitting(true);
     try {
       const customer = customers.find(c => c.id === selectedCustomerId);
       const customerName = customer ? customer.name : 'Unknown Customer';
+      const customerCode = customer?.code || '';
 
       // Map job items to actual Jobs
       const jobsToSave: Job[] = jobItems.map((item, idx) => {
@@ -236,20 +307,23 @@ export default function ReceivingView({
           deliveryNoteNumber,
           customerId: selectedCustomerId,
           customerName,
+          customerCode: customerCode || undefined,
+          customerBranch: customerCode || undefined,
           componentType: item.componentType,
           modelName: item.modelName,
           serialNumber: item.serialNumber,
           status: 'Received',
+          isManualComponent: Boolean(item.isManualEntry || !componentsList.some(c => (c.id === item.componentType || c.name === item.componentType) && c.models.includes(item.modelName))),
           customFields: customFieldValues,
           files: combinedFiles,
           dateReceived,
           capturedBy: currentUser?.displayName || currentUser?.email || 'Workshop Receiver',
           jobCardDetails: {
-            orderNumber: item.orderNumber || '',
-            yourRef: item.yourRef || 'NONE',
-            customerJobNumber: item.customerJobNumber || 'NONE',
-            dueDate: item.dueDate || getDefaultDueDate(dateReceived),
-            workshopArea: item.workshopArea || '9B'
+            orderNumber: '',
+            yourRef: '',
+            customerJobNumber: '',
+            dueDate: dateReceived,
+            workshopArea: ''
           },
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString()
@@ -263,18 +337,12 @@ export default function ReceivingView({
       setDeliveryNoteNumber('');
       setDeliveryFiles([]);
       setCustomFieldValues({});
-      const resetType = componentsList[0]?.id || componentsList[0]?.name || 'Spindle';
-      const resetComp = componentsList.find(c => c.id === resetType || c.name === resetType) || componentsList[0];
       setJobItems([{ 
-        componentType: resetType, 
-        modelName: resetComp?.models[0] || '', 
+        componentType: '', 
+        modelName: '', 
         serialNumber: '', 
         files: [],
-        orderNumber: '',
-        yourRef: 'NONE',
-        customerJobNumber: 'NONE',
-        dueDate: getDefaultDueDate(new Date().toISOString().split('T')[0]),
-        workshopArea: '9B'
+        isManualEntry: false
       }]);
 
       setSuccessMsg(`Successfully registered ${jobsToSave.length} jobs under Delivery Note ${deliveryNoteNumber}!`);
@@ -293,8 +361,11 @@ export default function ReceivingView({
       <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-sm text-center">
         <h1 className="text-xl sm:text-2xl font-bold text-slate-800 font-display flex items-center justify-center gap-2">
           <FileSpreadsheet className="w-6 h-6 text-blue-500" />
-          Job Receiving
+          Job Receiving Intake
         </h1>
+        <p className="text-xs text-slate-500 mt-1 max-w-lg mx-auto">
+          Fast intake: select customer and delivery note number, then add components and photos. Job card configurations can be set later.
+        </p>
       </div>
 
       {successMsg && (
@@ -313,7 +384,7 @@ export default function ReceivingView({
                 <h2 className="text-sm font-bold text-slate-400 uppercase tracking-wider">1. Delivery Sheet Details</h2>
               </div>
               
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 {/* Customer */}
                 <div>
                   <label className="block text-xs font-semibold text-slate-600 mb-1.5">Customer *</label>
@@ -321,12 +392,14 @@ export default function ReceivingView({
                     value={selectedCustomerId}
                     onChange={(e) => setSelectedCustomerId(e.target.value)}
                     required
-                    className="w-full bg-white border border-slate-200 rounded-xl px-4 py-2.5 text-sm focus:outline-hidden focus:border-blue-500"
+                    className="w-full bg-white border border-slate-200 rounded-xl px-4 py-2.5 text-sm focus:outline-hidden focus:border-blue-500 font-medium"
                   >
                     <option value="">-- Select Customer --</option>
-                    {customers.map(c => (
-                      <option key={c.id} value={c.id}>{c.name}</option>
-                    ))}
+                    {[...customers]
+                      .sort((a, b) => (a.name || '').localeCompare(b.name || '', undefined, { sensitivity: 'base' }))
+                      .map(c => (
+                        <option key={c.id} value={c.id}>{c.name}{c.code ? ` (${c.code})` : ''}</option>
+                      ))}
                   </select>
                 </div>
 
@@ -339,7 +412,7 @@ export default function ReceivingView({
                     value={deliveryNoteNumber}
                     onChange={(e) => setDeliveryNoteNumber(e.target.value)}
                     placeholder="e.g. DN-1004"
-                    className="w-full bg-white border border-slate-200 rounded-xl px-4 py-2.5 text-sm focus:outline-hidden focus:border-blue-500"
+                    className="w-full bg-white border border-slate-200 rounded-xl px-4 py-2.5 text-sm focus:outline-hidden focus:border-blue-500 font-medium"
                   />
                 </div>
 
@@ -355,8 +428,13 @@ export default function ReceivingView({
                   />
                 </div>
 
-                {/* Dynamic Columns Custom Fields */}
-                {customColumns.filter(col => col.id !== 'damage_severity' && col.label !== 'Damage Severity Level').map(col => (
+                {/* Dynamic Columns Custom Fields (excluding damage severity and transport sheet) */}
+                {customColumns.filter(col => 
+                  col.id !== 'damage_severity' && 
+                  col.label !== 'Damage Severity Level' &&
+                  col.id !== 'transport_sheet_no' &&
+                  !col.label?.toLowerCase().includes('transport')
+                ).map(col => (
                   <div key={col.id}>
                     <label className="block text-xs font-semibold text-slate-600 mb-1.5">{col.label}</label>
                     <input
@@ -374,11 +452,14 @@ export default function ReceivingView({
             {/* Section 2: Component Jobs attached */}
             <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4">
               <div className="flex items-center justify-between">
-                <h2 className="text-sm font-bold text-slate-400 uppercase tracking-wider">2. Jobs on this delivery</h2>
+                <div>
+                  <h2 className="text-sm font-bold text-slate-400 uppercase tracking-wider">2. Components on this delivery</h2>
+                  <p className="text-xs text-slate-400 mt-0.5">Select component, model, part number, and attach photos</p>
+                </div>
                 <button
                   type="button"
                   onClick={addJobItem}
-                  className="inline-flex items-center gap-1.5 text-xs font-bold text-blue-600 hover:text-blue-700 bg-blue-50 px-3 py-1.5 rounded-lg border border-blue-200 transition-colors"
+                  className="inline-flex items-center gap-1.5 text-xs font-bold text-blue-600 hover:text-blue-700 bg-blue-50 px-3 py-1.5 rounded-lg border border-blue-200 transition-colors cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   Add Another Component
@@ -387,67 +468,121 @@ export default function ReceivingView({
 
               <div className="space-y-4">
                 {jobItems.map((item, idx) => {
-                  const availableModels = (
-                    componentsList.find(c => c.id === item.componentType || c.name === item.componentType) ||
-                    componentsList.find(c => c.id.toLowerCase().replace(/\s+/g, '') === item.componentType?.toLowerCase().replace(/\s+/g, '')) ||
-                    componentsList[0]
-                  )?.models || [];
+                  const selectedComp = componentsList.find(c => c.id === item.componentType || c.name === item.componentType);
+                  const availableModels = selectedComp?.models || [];
 
                   return (
-                    <div key={idx} className="p-5 bg-slate-50/30 rounded-2xl border border-slate-200 space-y-4 relative pb-14">
+                    <div key={idx} className={`p-5 rounded-2xl border transition-all space-y-4 relative ${
+                      item.isManualEntry ? 'bg-amber-50/40 border-amber-300' : 'bg-slate-50/50 border-slate-200'
+                    }`}>
                       <div className="flex items-center justify-between">
-                        <span className="text-xs font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-sm">
-                          Component Job #{idx + 1}
-                        </span>
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-sm">
+                            Component Job #{idx + 1}
+                          </span>
+                          {item.isManualEntry ? (
+                            <span className="text-[11px] font-bold text-amber-800 bg-amber-100/90 border border-amber-300 px-2 py-0.5 rounded-md flex items-center gap-1">
+                              <Wrench className="w-3 h-3 text-amber-600" />
+                              Manual Entry Mode (Unlisted Component & Model)
+                            </span>
+                          ) : (
+                            <span className="text-[11px] font-medium text-slate-400">
+                              Dropdown Selection
+                            </span>
+                          )}
+                        </div>
                         {jobItems.length > 1 && (
                           <button
                             type="button"
                             onClick={() => removeJobItem(idx)}
                             className="text-red-500 hover:text-red-700 p-1 rounded-md hover:bg-red-50 transition-colors"
+                            title="Remove Component Job"
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>
                         )}
                       </div>
 
+                      {/* Component Inputs: Dropdowns (greyed out when manual entry is active) */}
                       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                        {/* Component Type */}
+                        {/* Component Type Dropdown */}
                         <div>
-                          <label className="block text-xs font-semibold text-slate-600 mb-1.5">Component Type *</label>
+                          <div className="flex items-center justify-between mb-1.5">
+                            <label className="block text-xs font-semibold text-slate-600">Component Type *</label>
+                            {item.isManualEntry && (
+                              <span className="text-[10px] font-bold text-amber-800 bg-amber-100/90 border border-amber-200 px-1.5 py-0.5 rounded flex items-center gap-1">
+                                <Wrench className="w-2.5 h-2.5 text-amber-600" />
+                                Overwritten Manually
+                              </span>
+                            )}
+                          </div>
                           <select
                             value={item.componentType}
                             onChange={(e) => updateJobItem(idx, 'componentType', e.target.value)}
-                            className="w-full bg-white border border-slate-200 rounded-xl px-4 py-2.5 text-sm focus:outline-hidden focus:border-blue-500"
+                            disabled={item.isManualEntry}
+                            className={`w-full rounded-xl px-4 py-2.5 text-sm font-medium transition-all ${
+                              item.isManualEntry
+                                ? 'bg-slate-100/95 text-slate-800 border-2 border-slate-300 cursor-not-allowed shadow-inner font-semibold'
+                                : 'bg-white border border-slate-200 focus:outline-hidden focus:border-blue-500'
+                            }`}
                           >
-                            {componentsList.map(comp => (
-                              <option key={comp.id} value={comp.id}>{comp.name}</option>
-                            ))}
+                            {item.isManualEntry ? (
+                              <option value={item.componentType}>
+                                {item.componentType || '(Manual Component - Click Edit to Set)'}
+                              </option>
+                            ) : (
+                              <>
+                                <option value="">Component</option>
+                                {componentsList.map(comp => (
+                                  <option key={comp.id} value={comp.id}>{comp.name}</option>
+                                ))}
+                              </>
+                            )}
                           </select>
                         </div>
 
-                        {/* Model */}
+                        {/* Model Dropdown */}
                         <div>
-                          <label className="block text-xs font-semibold text-slate-600 mb-1.5">Model *</label>
+                          <div className="flex items-center justify-between mb-1.5">
+                            <label className="block text-xs font-semibold text-slate-600 mb-1.5">Model *</label>
+                            {item.isManualEntry && (
+                              <span className="text-[10px] font-bold text-amber-800 bg-amber-100/90 border border-amber-200 px-1.5 py-0.5 rounded flex items-center gap-1">
+                                <Wrench className="w-2.5 h-2.5 text-amber-600" />
+                                Overwritten Manually
+                              </span>
+                            )}
+                          </div>
                           <select
                             value={item.modelName}
                             onChange={(e) => updateJobItem(idx, 'modelName', e.target.value)}
-                            className="w-full bg-white border border-slate-200 rounded-xl px-4 py-2.5 text-sm focus:outline-hidden focus:border-blue-500"
+                            disabled={item.isManualEntry || !item.componentType}
+                            className={`w-full rounded-xl px-4 py-2.5 text-sm font-medium transition-all ${
+                              item.isManualEntry
+                                ? 'bg-slate-100/95 text-slate-800 border-2 border-slate-300 cursor-not-allowed shadow-inner font-semibold'
+                                : 'bg-white border border-slate-200 focus:outline-hidden focus:border-blue-500 disabled:bg-slate-100 disabled:text-slate-400'
+                            }`}
                           >
-                            {availableModels.map((m, mIdx) => (
-                              <option key={`${m}-${mIdx}`} value={m}>{m}</option>
-                            ))}
-                            {item.modelName && !availableModels.includes(item.modelName) && (
-                              <option value={item.modelName}>{item.modelName} (Detected)</option>
-                            )}
-                            {availableModels.length === 0 && !item.modelName && (
-                              <option value="">-- No models found --</option>
+                            {item.isManualEntry ? (
+                              <option value={item.modelName}>
+                                {item.modelName || '(Manual Model - Click Edit to Set)'}
+                              </option>
+                            ) : (
+                              <>
+                                <option value="">Model</option>
+                                {availableModels.map((m, mIdx) => (
+                                  <option key={`${m}-${mIdx}`} value={m}>{m}</option>
+                                ))}
+                              </>
                             )}
                           </select>
                         </div>
 
                         {/* Part Number */}
                         <div>
-                          <label className="block text-xs font-semibold text-slate-600 mb-1.5">Part Number</label>
+                          <div className="flex items-center justify-between mb-1.5">
+                            <label className="block text-xs font-semibold text-slate-600">Part Number</label>
+                            <span className="text-[10px] text-slate-400">Optional</span>
+                          </div>
                           <input
                             type="text"
                             placeholder="e.g. PN-552A (Optional)"
@@ -458,77 +593,9 @@ export default function ReceivingView({
                         </div>
                       </div>
 
-                      {/* Optional Workshop Job Card details */}
-                      <div className="border-t border-slate-200/60 pt-4 mt-4 space-y-4">
-                        <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wider">
-                          Workshop Job Card Config (Optional)
-                        </h4>
-                        
-                        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4">
-                          {/* Order Number */}
-                          <div>
-                            <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1 text-left">Order Number</label>
-                            <input
-                              type="text"
-                              placeholder="e.g. 2604 EDWARD"
-                              value={item.orderNumber || ''}
-                              onChange={(e) => updateJobItem(idx, 'orderNumber', e.target.value)}
-                              className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs focus:outline-hidden focus:border-blue-500 font-medium"
-                            />
-                          </div>
-
-                          {/* Workshop Area */}
-                          <div>
-                            <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1 text-left">Workshop Area</label>
-                            <input
-                              type="text"
-                              placeholder="e.g. 9B"
-                              value={item.workshopArea || '9B'}
-                              onChange={(e) => updateJobItem(idx, 'workshopArea', e.target.value)}
-                              className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs focus:outline-hidden focus:border-blue-500 font-mono font-bold"
-                            />
-                          </div>
-
-                          {/* Your Ref */}
-                          <div>
-                            <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1 text-left">Your Ref</label>
-                            <input
-                              type="text"
-                              placeholder="e.g. NONE"
-                              value={item.yourRef || 'NONE'}
-                              onChange={(e) => updateJobItem(idx, 'yourRef', e.target.value)}
-                              className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs focus:outline-hidden focus:border-blue-500 font-medium"
-                            />
-                          </div>
-
-                          {/* Customer Job Number */}
-                          <div>
-                            <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1 text-left">Customer Job #</label>
-                            <input
-                              type="text"
-                              placeholder="e.g. NONE"
-                              value={item.customerJobNumber || 'NONE'}
-                              onChange={(e) => updateJobItem(idx, 'customerJobNumber', e.target.value)}
-                              className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs focus:outline-hidden focus:border-blue-500 font-medium"
-                            />
-                          </div>
-
-                          {/* Due Date (Defaults to 1 month from receive date) */}
-                          <div>
-                            <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1 text-left">Due Date</label>
-                            <input
-                              type="date"
-                              value={item.dueDate || getDefaultDueDate(dateReceived)}
-                              onChange={(e) => updateJobItem(idx, 'dueDate', e.target.value)}
-                              className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs focus:outline-hidden focus:border-blue-500 font-semibold text-slate-800"
-                            />
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Component Job Pictures */}
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-600 mb-1.5">Job / Component Pictures</label>
+                      {/* Component Job Pictures & Photos */}
+                      <div className="pt-2 border-t border-slate-100">
+                        <label className="block text-xs font-semibold text-slate-600 mb-2">Component Photos & Pictures</label>
                         <div className="flex items-center gap-2 flex-wrap">
                           <button
                             type="button"
@@ -544,7 +611,7 @@ export default function ReceivingView({
 
                           <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-slate-800 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-lg px-3 py-1.5 cursor-pointer select-none">
                             <Upload className="w-3.5 h-3.5 text-slate-500" />
-                            Upload Component Photos
+                            Upload Photos
                             <input
                               type="file"
                               multiple
@@ -554,6 +621,40 @@ export default function ReceivingView({
                             />
                           </label>
 
+                          {/* Button in component section next to Upload Photos to add manually if component type and model isn't listed */}
+                          {!item.isManualEntry ? (
+                            <button
+                              type="button"
+                              onClick={() => openManualModal(idx)}
+                              className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-lg border border-blue-200 bg-blue-50 text-blue-700 hover:text-blue-800 hover:bg-blue-100 transition-all cursor-pointer shadow-2xs"
+                              title="Component or model not listed? Click to type manually and overwrite dropdowns"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                              <span>Add Manually (Unlisted Component)</span>
+                            </button>
+                          ) : (
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => openManualModal(idx)}
+                                className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 transition-all cursor-pointer shadow-2xs"
+                                title="Click to edit custom typed component and model"
+                              >
+                                <Edit3 className="w-3.5 h-3.5 text-amber-700" />
+                                <span>Edit Manual Entry</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => resetToDropdowns(idx)}
+                                className="inline-flex items-center gap-1 text-xs font-semibold px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 transition-all cursor-pointer"
+                                title="Reset to standard dropdown selection"
+                              >
+                                <RotateCcw className="w-3 h-3 text-slate-500" />
+                                <span>Reset to Dropdowns</span>
+                              </button>
+                            </div>
+                          )}
+
                           {/* Render Job Files */}
                           {item.files.map((file, fileIdx) => (
                             <div key={fileIdx} className="flex items-center gap-1.5 bg-blue-50 border border-blue-100 rounded-lg pl-2 pr-1 py-1 text-xs text-blue-800">
@@ -562,18 +663,13 @@ export default function ReceivingView({
                               <button
                                 type="button"
                                 onClick={() => removeFile(fileIdx, false, idx)}
-                                className="text-blue-500 hover:text-blue-700 hover:bg-blue-100 p-0.5 rounded-md"
+                                className="text-blue-500 hover:text-blue-700 hover:bg-blue-100 p-0.5 rounded-md cursor-pointer"
                               >
                                 <Trash2 className="w-3 h-3" />
                               </button>
                             </div>
                           ))}
                         </div>
-                      </div>
-
-                      {/* Bottom-right corner Job indication */}
-                      <div className="absolute bottom-4 right-4 text-[11px] font-bold text-slate-500 bg-slate-100 border border-slate-200 px-3 py-1.5 rounded-xl shadow-xs">
-                        {jobItems.length === 1 ? '1 of 1' : `Job ${idx + 1} of ${jobItems.length}`}
                       </div>
                     </div>
                   );
@@ -691,6 +787,88 @@ export default function ReceivingView({
         </div>
       </form>
 
+      {/* Recently Received Lines Queue */}
+      {(() => {
+        const receivedJobs = existingJobs
+          .filter(j => j.status === 'Received')
+          .sort((a, b) => (b.createdAt || b.dateReceived || '').localeCompare(a.createdAt || a.dateReceived || ''));
+
+        return (
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-100 bg-slate-50/70 flex items-center justify-between flex-wrap gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-xl bg-blue-50 border border-blue-100 text-blue-600 flex items-center justify-center">
+                  <FileSpreadsheet className="w-4 h-4" />
+                </div>
+                <div>
+                  <h2 className="text-sm font-bold text-slate-800">Received Component Lines</h2>
+                  <p className="text-[11px] text-slate-400">
+                    Active deliveries captured at receiving awaiting Stage 2 technical inspection.
+                  </p>
+                </div>
+              </div>
+              <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 border border-blue-200">
+                {receivedJobs.length} {receivedJobs.length === 1 ? 'Line' : 'Lines'} in Receiving
+              </span>
+            </div>
+
+            {receivedJobs.length === 0 ? (
+              <div className="p-8 text-center text-xs text-slate-400">
+                No received component lines currently awaiting inspection. Register a delivery above to create new lines.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 text-slate-500 uppercase text-[10px] tracking-wider font-bold border-b border-slate-200">
+                      <th className="py-3 px-4 pl-6">Job ID</th>
+                      <th className="py-3 px-4">Delivery Note #</th>
+                      <th className="py-3 px-4">Customer</th>
+                      <th className="py-3 px-4">Component &amp; Model</th>
+                      <th className="py-3 px-4">Part / Serial #</th>
+                      <th className="py-3 px-4">Date Received</th>
+                      <th className="py-3 px-4 pr-6 text-right">Files / Entry</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
+                    {receivedJobs.map(job => (
+                      <tr key={job.id} className="hover:bg-slate-50/80 transition-colors">
+                        <td className="py-3 px-4 pl-6 font-mono font-bold text-slate-900">{job.id}</td>
+                        <td className="py-3 px-4 font-mono text-slate-700">{job.deliveryNoteNumber}</td>
+                        <td className="py-3 px-4 font-semibold text-slate-800">{job.customerName}</td>
+                        <td className="py-3 px-4">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-bold text-slate-800">{job.componentType}</span>
+                            <span className="text-slate-400">•</span>
+                            <span className="bg-slate-100 border border-slate-200 text-slate-600 px-1.5 py-0.5 rounded text-[11px]">
+                              {job.modelName}
+                            </span>
+                            {job.isManualComponent && (
+                              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded">
+                                <Wrench className="w-2.5 h-2.5 text-amber-600" />
+                                Manual
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 font-mono text-slate-500">{job.serialNumber || 'N/A'}</td>
+                        <td className="py-3 px-4 font-mono text-slate-500">{job.dateReceived}</td>
+                        <td className="py-3 px-4 pr-6 text-right">
+                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-md">
+                            <ImageIcon className="w-3 h-3 text-slate-400" />
+                            {(job.files || []).length}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
       {/* Camera Capture Modal */}
       <CameraCaptureModal
         isOpen={isCameraModalOpen}
@@ -703,6 +881,90 @@ export default function ReceivingView({
           }
         }}
       />
+
+      {/* Manual Component & Model Entry Popup Modal */}
+      {manualModalJobIdx !== null && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-md overflow-hidden animate-in fade-in duration-150">
+            {/* Modal Header */}
+            <div className="p-5 border-b border-slate-100 flex items-center justify-between bg-slate-50/80">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center flex-shrink-0 shadow-2xs">
+                  <Edit3 className="w-4 h-4 text-amber-700" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-slate-800 text-sm">Manual Component & Model Intake</h3>
+                  <p className="text-[11px] text-slate-500">
+                    Overwriting dropdowns for Component #{manualModalJobIdx + 1}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={closeManualModal}
+                className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg hover:bg-slate-200/60 cursor-pointer transition-colors"
+                title="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Modal Form */}
+            <form onSubmit={handleApplyManualModal} className="p-5 space-y-4">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  Component Type *
+                </label>
+                <input
+                  type="text"
+                  required
+                  autoFocus
+                  value={manualComponentInput}
+                  onChange={(e) => setManualComponentInput(e.target.value)}
+                  placeholder="e.g. Hydraulic Cylinder, Planetary Gearbox..."
+                  className="w-full bg-white border border-slate-300 focus:border-amber-500 rounded-xl px-4 py-2.5 text-sm focus:outline-hidden font-medium text-slate-800 placeholder:text-slate-400"
+                />
+                <p className="text-[10px] text-slate-400 mt-1">
+                  Custom unlisted component name to overwrite the dropdown.
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  Model *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={manualModelInput}
+                  onChange={(e) => setManualModelInput(e.target.value)}
+                  placeholder="e.g. Model 450, Series B, Custom Spec..."
+                  className="w-full bg-white border border-slate-300 focus:border-amber-500 rounded-xl px-4 py-2.5 text-sm focus:outline-hidden font-medium text-slate-800 placeholder:text-slate-400"
+                />
+                <p className="text-[10px] text-slate-400 mt-1">
+                  Model specification or code to overwrite the dropdown.
+                </p>
+              </div>
+
+              <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-2.5">
+                <button
+                  type="button"
+                  onClick={closeManualModal}
+                  className="px-4 py-2 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 text-xs font-bold transition-colors cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-sm transition-all cursor-pointer"
+                >
+                  Apply & Overwrite Dropdowns
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

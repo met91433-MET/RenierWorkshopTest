@@ -116,6 +116,23 @@ export default function JobEnquiriesView({
   const [worksheetLogs, setWorksheetLogs] = useState<WorksheetEntry[]>([]);
   const [loadingWorksheets, setLoadingWorksheets] = useState<boolean>(false);
 
+  // Turned back page configuration for standard A4 portrait fit
+  const [turnBackPage, setTurnBackPage] = useState<boolean>(() => {
+    return format.turnBackPageForA4Print ?? true;
+  });
+  const [turnDirection, setTurnDirection] = useState<'clockwise' | 'counter-clockwise'>(() => {
+    return format.backPageTurnDirection || 'clockwise';
+  });
+
+  useEffect(() => {
+    if (format.turnBackPageForA4Print !== undefined) {
+      setTurnBackPage(format.turnBackPageForA4Print);
+    }
+    if (format.backPageTurnDirection) {
+      setTurnDirection(format.backPageTurnDirection);
+    }
+  }, [format]);
+
   useEffect(() => {
     if (selectedJob) {
       setLoadingConsumables(true);
@@ -466,26 +483,21 @@ export default function JobEnquiriesView({
     setQualityReleaseSign(job.closingDetails?.qualityReleaseSign || currentUser?.displayName || currentUser?.email || 'Quality Inspector');
     setCloseReasonOption(job.closingDetails?.closeReason || 'completed');
 
-    // Helper for 1-month default due date
+    // Helper for default due date (date the job was created)
     const getDefaultDueDateForJob = (job: Job) => {
       if (job.jobCardDetails?.dueDate) return job.jobCardDetails.dueDate;
-      const base = new Date(job.dateReceived || Date.now());
-      if (isNaN(base.getTime())) {
-        const fallback = new Date();
-        fallback.setMonth(fallback.getMonth() + 1);
-        return fallback.toISOString().split('T')[0];
-      }
-      base.setMonth(base.getMonth() + 1);
-      return base.toISOString().split('T')[0];
+      return job.dateReceived || job.createdAt?.split('T')[0] || new Date().toISOString().split('T')[0];
     };
 
     // Initialize Edit Form
     setEditTechnician(job.jobCardDetails?.assignedTechnician || '');
     setEditScheduledDate(job.jobCardDetails?.scheduledDate || new Date().toISOString().split('T')[0]);
     setEditDueDate(getDefaultDueDateForJob(job));
-    setEditWorkshopArea(job.jobCardDetails?.workshopArea || '9B');
+    const rawEnqArea = job.jobCardDetails?.workshopArea || '';
+    setEditWorkshopArea(rawEnqArea === '9B' ? '' : rawEnqArea);
     setEditOrderNumber(job.jobCardDetails?.orderNumber || '');
-    setEditYourRef(job.jobCardDetails?.yourRef || '');
+    const rawEnqYourRef = job.jobCardDetails?.yourRef || '';
+    setEditYourRef(['NONE', 'PENDING', 'NA', 'N/A'].includes(rawEnqYourRef.trim().toUpperCase()) ? '' : rawEnqYourRef);
     setEditRequiredParts(job.jobCardDetails?.requiredParts || '');
     setEditInstructions(job.jobCardDetails?.instructions || '');
     setEditSerialNumber(job.serialNumber || '');
@@ -1423,11 +1435,11 @@ export default function JobEnquiriesView({
                               </div>
                               <div>
                                 <p className="text-[10px] font-bold text-slate-400 uppercase">Workshop Area</p>
-                                <p className="font-mono font-bold text-slate-800 mt-0.5">{selectedJob.jobCardDetails.workshopArea || '9B'}</p>
+                                <p className="font-mono font-bold text-slate-800 mt-0.5">{selectedJob.jobCardDetails.workshopArea && selectedJob.jobCardDetails.workshopArea !== '9B' ? selectedJob.jobCardDetails.workshopArea : '—'}</p>
                               </div>
                               <div>
                                 <p className="text-[10px] font-bold text-slate-400 uppercase">Customer Ref</p>
-                                <p className="font-semibold text-slate-800 mt-0.5">{selectedJob.jobCardDetails.yourRef || 'NONE'}</p>
+                                <p className="font-semibold text-slate-800 mt-0.5">{selectedJob.jobCardDetails.yourRef && selectedJob.jobCardDetails.yourRef !== 'NONE' ? selectedJob.jobCardDetails.yourRef : '—'}</p>
                               </div>
                               <div>
                                 <p className="text-[10px] font-bold text-slate-400 uppercase">Target Due Date</p>
@@ -2179,12 +2191,37 @@ export default function JobEnquiriesView({
 
                     {/* Page 2 */}
                     <div className="w-full bg-slate-200/80 p-4 rounded-2xl shadow-inner border border-slate-300 flex flex-col items-center">
-                      <div className="text-xs font-bold text-slate-600 uppercase tracking-wider mb-2">A4 Landscape Sheet — Page 2</div>
-                      <div className="w-full max-w-[760px] bg-white shadow-xl border border-slate-300">
+                      <div className="w-full flex items-center justify-between mb-2 max-w-[760px] px-1">
+                        <div className="text-xs font-bold text-slate-600 uppercase tracking-wider">
+                          Page 2 — Machining Log {turnBackPage ? '(Turned 90° for A4 Portrait Paper)' : '(Horizontal Landscape)'}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          {turnBackPage && (
+                            <button
+                              type="button"
+                              onClick={() => setTurnDirection(turnDirection === 'clockwise' ? 'counter-clockwise' : 'clockwise')}
+                              className="text-[11px] font-bold text-slate-600 hover:text-slate-900 bg-white border border-slate-200 px-2 py-0.5 rounded cursor-pointer transition-colors"
+                              title="Switch rotation direction"
+                            >
+                              Direction: {turnDirection === 'clockwise' ? '↻ 90° CW' : '↺ 90° CCW'}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setTurnBackPage(!turnBackPage)}
+                            className="text-[11px] font-bold text-blue-600 hover:text-blue-800 underline cursor-pointer"
+                          >
+                            {turnBackPage ? 'Switch to Standard Landscape' : 'Turn for A4 Print'}
+                          </button>
+                        </div>
+                      </div>
+                      <div className={`w-full ${turnBackPage ? 'max-w-[580px]' : 'max-w-[760px]'} bg-white shadow-xl border border-slate-300 transition-all`}>
                         <JobCardDocument
                           format={format}
                           page="page2"
                           job={selectedJob}
+                          turnPage2={turnBackPage}
+                          turnDirection={turnDirection}
                           overrideFields={{
                             jobCardNumber: selectedJob.jobCardDetails?.jobCardNumber,
                             assignedTechnician: selectedJob.jobCardDetails?.assignedTechnician,
@@ -2640,12 +2677,14 @@ export default function JobEnquiriesView({
               }}
             />
           </div>
-          <div className="print-page-landscape flex flex-col font-sans text-black bg-white">
+          <div className={`${turnBackPage ? 'print-page-turned' : 'print-page-landscape'} flex flex-col font-sans text-black bg-white`}>
             <JobCardDocument
               format={format}
               page="page2"
               job={selectedJob}
               isPrint={true}
+              turnPage2={turnBackPage}
+              turnDirection={turnDirection}
               overrideFields={{
                 jobCardNumber: selectedJob.jobCardDetails?.jobCardNumber,
                 assignedTechnician: selectedJob.jobCardDetails?.assignedTechnician,

@@ -12,7 +12,8 @@ import {
   CheckCircle, 
   AlertCircle, 
   ArrowRight,
-  ClipboardList
+  ClipboardList,
+  RotateCw
 } from 'lucide-react';
 
 interface JobCardViewProps {
@@ -58,17 +59,10 @@ export default function JobCardView({
   }, [initialJob?.id]);
   const [searchTerm, setSearchTerm] = useState('');
 
-  // Helper to compute 1 month from received date
+  // Helper to get default due date (date the job was created)
   const getDefaultDueDateForJob = (job?: Job | null) => {
     if (job?.jobCardDetails?.dueDate) return job.jobCardDetails.dueDate;
-    const base = job?.dateReceived ? new Date(job.dateReceived) : new Date();
-    if (isNaN(base.getTime())) {
-      const fallback = new Date();
-      fallback.setMonth(fallback.getMonth() + 1);
-      return fallback.toISOString().split('T')[0];
-    }
-    base.setMonth(base.getMonth() + 1);
-    return base.toISOString().split('T')[0];
+    return job?.dateReceived || job?.createdAt?.split('T')[0] || new Date().toISOString().split('T')[0];
   };
 
   // Job Card Form State
@@ -77,15 +71,32 @@ export default function JobCardView({
   const [requiredParts, setRequiredParts] = useState('');
   const [instructions, setInstructions] = useState('');
   const [orderNumber, setOrderNumber] = useState('');
-  const [yourRef, setYourRef] = useState('NONE');
-  const [customerJobNumber, setCustomerJobNumber] = useState('NONE');
+  const [yourRef, setYourRef] = useState('');
+  const [customerJobNumber, setCustomerJobNumber] = useState('');
   const [dueDate, setDueDate] = useState('');
-  const [workshopArea, setWorkshopArea] = useState('9B');
+  const [workshopArea, setWorkshopArea] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [activePreviewTab, setActivePreviewTab] = useState<'page1' | 'page2' | 'all'>('all');
   const [activeModalTab, setActiveModalTab] = useState<'preview' | 'edit'>('preview');
   const [validationError, setValidationError] = useState('');
   const [successToast, setSuccessToast] = useState<string | null>(null);
+
+  // Turned back page configuration for standard A4 portrait fit
+  const [turnBackPage, setTurnBackPage] = useState<boolean>(() => {
+    return format.turnBackPageForA4Print ?? true;
+  });
+  const [turnDirection, setTurnDirection] = useState<'clockwise' | 'counter-clockwise'>(() => {
+    return format.backPageTurnDirection || 'clockwise';
+  });
+
+  useEffect(() => {
+    if (format.turnBackPageForA4Print !== undefined) {
+      setTurnBackPage(format.turnBackPageForA4Print);
+    }
+    if (format.backPageTurnDirection) {
+      setTurnDirection(format.backPageTurnDirection);
+    }
+  }, [format]);
 
   // Pre-fill instructions with QC customer instructions if available
   useEffect(() => {
@@ -102,12 +113,20 @@ export default function JobCardView({
       
       setInstructions(selectedJob.jobCardDetails?.instructions || defaultIns);
 
-      // Pre-populate new fields if already present, or load sensible defaults
-      setOrderNumber(selectedJob.jobCardDetails?.orderNumber || '');
-      setYourRef(selectedJob.jobCardDetails?.yourRef || 'NONE');
-      setCustomerJobNumber(selectedJob.jobCardDetails?.customerJobNumber || 'NONE');
+      // Pre-populate fields; keep uncaptured details empty
+      const rawOrder = selectedJob.jobCardDetails?.orderNumber || selectedJob.customerOrderNo || '';
+      setOrderNumber(['NONE', 'PENDING', 'NA', 'N/A'].includes(rawOrder.trim().toUpperCase()) ? '' : rawOrder);
+
+      const rawYourRef = selectedJob.jobCardDetails?.yourRef || '';
+      setYourRef(['NONE', 'PENDING', 'NA', 'N/A'].includes(rawYourRef.trim().toUpperCase()) ? '' : rawYourRef);
+
+      const rawCustomerJobNumber = selectedJob.jobCardDetails?.customerJobNumber || selectedJob.customerJobNo || '';
+      setCustomerJobNumber(['NONE', 'PENDING', 'NA', 'N/A'].includes(rawCustomerJobNumber.trim().toUpperCase()) ? '' : rawCustomerJobNumber);
+
       setDueDate(getDefaultDueDateForJob(selectedJob));
-      setWorkshopArea(selectedJob.jobCardDetails?.workshopArea || '9B');
+
+      const rawArea = selectedJob.jobCardDetails?.workshopArea || '';
+      setWorkshopArea(rawArea === '9B' ? '' : rawArea);
       setValidationError('');
     }
   }, [selectedJob, currentUser]);
@@ -389,6 +408,20 @@ export default function JobCardView({
                 >
                   Show Both
                 </button>
+                <div className="h-4 w-px bg-slate-200 mx-1 hidden sm:block" />
+                <button
+                  type="button"
+                  onClick={() => setTurnBackPage(!turnBackPage)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg border transition-all cursor-pointer ${
+                    turnBackPage
+                      ? 'bg-blue-50 border-blue-200 text-blue-700 shadow-2xs'
+                      : 'bg-white border-slate-200 text-slate-600 hover:text-slate-900'
+                  }`}
+                  title={turnBackPage ? 'Back page turned 90° for standard A4 paper fit' : 'Back page shown as standard landscape'}
+                >
+                  <RotateCw className="w-3.5 h-3.5" />
+                  <span>{turnBackPage ? 'Turned for A4' : 'Landscape Back'}</span>
+                </button>
               </div>
 
               {/* Action Buttons */}
@@ -455,12 +488,37 @@ export default function JobCardView({
                 {/* Page 2 Preview Block */}
                 {(activePreviewTab === 'page2' || activePreviewTab === 'all') && (
                   <div className="w-full bg-slate-100 p-4 rounded-2xl shadow-inner border border-slate-200 flex flex-col items-center">
-                    <div className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">A4 Landscape Sheet — Page 2</div>
-                    <div className="w-full max-w-[760px] bg-white shadow-xl border border-slate-300">
+                    <div className="w-full flex items-center justify-between mb-2 max-w-[760px] px-1">
+                      <div className="text-xs font-bold text-slate-500 uppercase tracking-wider">
+                        Page 2 — Workshop Machining Log {turnBackPage ? '(Turned 90° for A4 Portrait Paper)' : '(Horizontal Landscape)'}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {turnBackPage && (
+                          <button
+                            type="button"
+                            onClick={() => setTurnDirection(turnDirection === 'clockwise' ? 'counter-clockwise' : 'clockwise')}
+                            className="text-[11px] font-bold text-slate-600 hover:text-slate-900 bg-white border border-slate-200 px-2 py-0.5 rounded cursor-pointer transition-colors"
+                            title="Switch rotation direction"
+                          >
+                            Direction: {turnDirection === 'clockwise' ? '↻ 90° CW' : '↺ 90° CCW'}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setTurnBackPage(!turnBackPage)}
+                          className="text-[11px] font-bold text-blue-600 hover:text-blue-800 underline cursor-pointer"
+                        >
+                          {turnBackPage ? 'Switch to Standard Landscape' : 'Turn for A4 Print'}
+                        </button>
+                      </div>
+                    </div>
+                    <div className={`w-full ${turnBackPage ? 'max-w-[580px]' : 'max-w-[760px]'} bg-white shadow-xl border border-slate-300 transition-all`}>
                       <JobCardDocument
                         format={format}
                         page="page2"
                         job={selectedJob}
+                        turnPage2={turnBackPage}
+                        turnDirection={turnDirection}
                         overrideFields={{
                           jobCardNumber: selectedJob.jobCardDetails?.jobCardNumber || generateNextJobCardNumber(jobs),
                           assignedTechnician,
@@ -506,12 +564,14 @@ export default function JobCardView({
               }}
             />
           </div>
-          <div className="print-page-landscape flex flex-col font-sans text-black bg-white">
+          <div className={`${turnBackPage ? 'print-page-turned' : 'print-page-landscape'} flex flex-col font-sans text-black bg-white`}>
             <JobCardDocument
               format={format}
               page="page2"
               job={selectedJob}
               isPrint={true}
+              turnPage2={turnBackPage}
+              turnDirection={turnDirection}
               overrideFields={{
                 jobCardNumber: selectedJob.jobCardDetails?.jobCardNumber || generateNextJobCardNumber(jobs),
                 assignedTechnician,

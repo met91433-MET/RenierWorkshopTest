@@ -147,7 +147,7 @@ export default function LoginView({ onLoginSuccess }: LoginViewProps) {
         const emailTrimmed = email.trim().toLowerCase();
         const userSnapshot = await getDocs(collection(db, 'users'));
         const matchedUser = userSnapshot.docs
-          .map(d => d.data() as UserProfile)
+          .map(d => ({ ...(d.data() as UserProfile), uid: d.id }))
           .find(u => (u.email || '').toLowerCase().trim() === emailTrimmed);
 
         if (matchedUser && matchedUser.password && matchedUser.password === password) {
@@ -333,12 +333,14 @@ export default function LoginView({ onLoginSuccess }: LoginViewProps) {
         const uid = credential.user.uid;
 
         const profileDoc = await getDoc(doc(db, 'users', uid));
-        let existingProfile = profileDoc.exists() ? (profileDoc.data() as UserProfile) : null;
+        let existingProfile = profileDoc.exists() ? ({ ...(profileDoc.data() as UserProfile), uid: profileDoc.id }) : null;
+        let existingDocId: string | null = null;
         if (!existingProfile) {
           const userSnapshot = await getDocs(collection(db, 'users'));
           const found = userSnapshot.docs.find(d => (d.data() as UserProfile).email?.toLowerCase().trim() === emailTrimmed);
           if (found) {
             existingProfile = found.data() as UserProfile;
+            existingDocId = found.id;
           }
         }
 
@@ -354,6 +356,9 @@ export default function LoginView({ onLoginSuccess }: LoginViewProps) {
         };
 
         await setDoc(doc(db, 'users', uid), profile, { merge: true });
+        if (existingDocId && existingDocId !== uid) {
+          await deleteDoc(doc(db, 'users', existingDocId)).catch(() => {});
+        }
         setSelectedStaff(null);
         onLoginSuccess(profile);
       } catch (err: any) {
@@ -361,7 +366,7 @@ export default function LoginView({ onLoginSuccess }: LoginViewProps) {
         try {
           const userSnapshot = await getDocs(collection(db, 'users'));
           const matchedUser = userSnapshot.docs
-            .map(d => d.data() as UserProfile)
+            .map(d => ({ ...(d.data() as UserProfile), uid: d.id }))
             .find(u => (u.email || '').toLowerCase().trim() === emailTrimmed);
 
           if (matchedUser && matchedUser.password && matchedUser.password === staffPassword) {
