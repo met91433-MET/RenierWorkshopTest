@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
 import { onAuthStateChanged, signOut } from 'firebase/auth';
-import { auth, db } from './firebase';
+import { auth, db, syncUserAuthCredentials } from './firebase';
 import { 
   UserProfile, 
   Job, 
@@ -344,6 +344,58 @@ export default function App() {
       unsubs.forEach(unsub => unsub());
     };
   }, [user, userProfile?.uid, userProfile?.permissions.isAdmin]);
+
+  // 2b. Background Auth Provisioning for existing placeholder user profiles that have stored passwords
+  const syncedAuthPlaceholdersRef = useRef<Set<string>>(new Set());
+  const isSyncingAuthPlaceholdersRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    if (!userProfile?.permissions.isAdmin || usersList.length === 0) return;
+    if (isSyncingAuthPlaceholdersRef.current) return;
+
+    const candidates = usersList.filter(u =>
+      /^metalogik-/i.test(u.uid) &&
+      Boolean(u.email?.trim()) &&
+      Boolean(u.password && u.password.trim().length >= 6) &&
+      !syncedAuthPlaceholdersRef.current.has(u.uid)
+    );
+
+    if (candidates.length === 0) return;
+
+    isSyncingAuthPlaceholdersRef.current = true;
+    let cancelled = false;
+
+    const runBackfill = async () => {
+      try {
+        for (const candidate of candidates) {
+          if (cancelled) break;
+          syncedAuthPlaceholdersRef.current.add(candidate.uid);
+          const result = await syncUserAuthCredentials(candidate.email, candidate.password);
+          if (cancelled) break;
+          if (result.authUid && result.authUid !== candidate.uid) {
+            await saveUserProfile({
+              ...candidate,
+              uid: result.authUid,
+              updatedAt: new Date().toISOString()
+            });
+            if (candidate.uid !== auth.currentUser?.uid) {
+              await deleteUserProfile(candidate.uid).catch(() => {});
+            }
+          }
+        }
+      } catch (err) {
+        console.error('Background auth credential sync error:', err);
+      } finally {
+        isSyncingAuthPlaceholdersRef.current = false;
+      }
+    };
+
+    runBackfill();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [userProfile?.permissions.isAdmin, usersList]);
 
   // Sync lastReadChatTimestamp with user profile
   useEffect(() => {

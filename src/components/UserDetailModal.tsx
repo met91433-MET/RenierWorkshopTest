@@ -25,7 +25,7 @@ import {
   AlertCircle
 } from 'lucide-react';
 import { sendPasswordResetEmail } from 'firebase/auth';
-import { auth } from '../firebase';
+import { auth, syncUserAuthCredentials } from '../firebase';
 import { UserProfile, UserPermissions } from '../types';
 
 interface UserDetailModalProps {
@@ -146,6 +146,8 @@ export const UserDetailModal: React.FC<UserDetailModalProps> = ({
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [initialEmail, setInitialEmail] = useState('');
+  const [initialPassword, setInitialPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [permissions, setPermissions] = useState<UserPermissions>(DEFAULT_PERMISSIONS);
   const [activeRolePreset, setActiveRolePreset] = useState<string>('custom');
@@ -168,6 +170,8 @@ export const UserDetailModal: React.FC<UserDetailModalProps> = ({
         setDisplayName(user.displayName || '');
         setEmail(user.email || '');
         setPassword(user.password || '');
+        setInitialEmail((user.email || '').trim().toLowerCase());
+        setInitialPassword((user.password || '').trim());
         setPermissions({
           canReceive: Boolean(user.permissions?.canReceive),
           canInspect: Boolean(user.permissions?.canInspect),
@@ -184,6 +188,8 @@ export const UserDetailModal: React.FC<UserDetailModalProps> = ({
         setDisplayName('');
         setEmail('');
         setPassword('');
+        setInitialEmail('');
+        setInitialPassword('');
         setPermissions(DEFAULT_PERMISSIONS);
         setActiveRolePreset('custom');
       }
@@ -380,13 +386,30 @@ export const UserDetailModal: React.FC<UserDetailModalProps> = ({
 
     setIsSaving(true);
     try {
-      const uid = mode === 'edit' && user ? user.uid : `metalogik-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+      const initialUid = mode === 'edit' && user ? user.uid : `metalogik-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
+      let finalUid = initialUid;
       const createdAt = mode === 'edit' && user?.createdAt ? user.createdAt : new Date().toISOString();
       const resolvedPassword = password.trim() ? password.trim() : (mode === 'edit' && user?.password ? user.password : undefined);
 
+      let syncStatus: 'created' | 'updated' | 'already_synced' | 'password_mismatch' | 'skipped' | 'error' = 'skipped';
+      let syncMessage: string | undefined;
+
+      if (resolvedPassword && resolvedPassword.length >= 6) {
+        const syncResult = await syncUserAuthCredentials(
+          emailTrimmed,
+          resolvedPassword,
+          initialEmail === emailTrimmed ? initialPassword : undefined
+        );
+        syncStatus = syncResult.status;
+        syncMessage = syncResult.message;
+        if (syncResult.authUid) {
+          finalUid = syncResult.authUid;
+        }
+      }
+
       const updatedProfile: UserProfile = {
         ...(mode === 'edit' && user ? user : {}),
-        uid,
+        uid: finalUid,
         email: emailTrimmed,
         displayName: displayName.trim(),
         permissions,
@@ -396,7 +419,32 @@ export const UserDetailModal: React.FC<UserDetailModalProps> = ({
       };
 
       await onSave(updatedProfile);
-      setSuccessMessage('User account and role clearances saved successfully.');
+
+      if (mode === 'edit' && user && user.uid !== finalUid && onDelete && user.uid !== auth.currentUser?.uid) {
+        await onDelete(user.uid).catch(() => {});
+      }
+
+      if (syncStatus === 'password_mismatch') {
+        setErrorMessage(
+          syncMessage ||
+            'This email already has a different Firebase Auth password. Click "Send Reset Link" so the user can reset their login password.'
+        );
+        return;
+      }
+
+      if (syncStatus === 'error') {
+        setErrorMessage(syncMessage || 'Profile saved, but syncing login credentials failed.');
+        return;
+      }
+
+      if (syncStatus === 'created') {
+        setSuccessMessage('User account saved and login credentials activated for sign-in.');
+      } else if (syncStatus === 'updated') {
+        setSuccessMessage('User account saved and sign-in password updated.');
+      } else {
+        setSuccessMessage('User account and role clearances saved successfully.');
+      }
+
       setTimeout(() => {
         onClose();
       }, 500);
