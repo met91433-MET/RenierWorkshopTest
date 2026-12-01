@@ -345,7 +345,7 @@ export default function App() {
     };
   }, [user, userProfile?.uid, userProfile?.permissions.isAdmin]);
 
-  // 2b. Background Auth Provisioning for existing placeholder user profiles that have stored passwords
+  // 2b. Background Auth Provisioning for existing user profiles that have stored passwords
   const syncedAuthPlaceholdersRef = useRef<Set<string>>(new Set());
   const isSyncingAuthPlaceholdersRef = useRef<boolean>(false);
 
@@ -354,9 +354,10 @@ export default function App() {
     if (isSyncingAuthPlaceholdersRef.current) return;
 
     const candidates = usersList.filter(u =>
-      /^metalogik-/i.test(u.uid) &&
       Boolean(u.email?.trim()) &&
       Boolean(u.password && u.password.trim().length >= 6) &&
+      (/^metalogik-/i.test(u.uid) || u.authSyncStatus === 'pending') &&
+      u.authSyncStatus !== 'mismatch' &&
       !syncedAuthPlaceholdersRef.current.has(u.uid)
     );
 
@@ -369,19 +370,35 @@ export default function App() {
       try {
         for (const candidate of candidates) {
           if (cancelled) break;
-          syncedAuthPlaceholdersRef.current.add(candidate.uid);
           const result = await syncUserAuthCredentials(candidate.email, candidate.password);
           if (cancelled) break;
-          if (result.authUid && result.authUid !== candidate.uid) {
+
+          if (result.status === 'error') {
+            // Do not permanently mark transient errors as done so they can retry later
+            continue;
+          }
+
+          syncedAuthPlaceholdersRef.current.add(candidate.uid);
+
+          if (result.authUid) {
             await saveUserProfile({
               ...candidate,
               uid: result.authUid,
+              authSyncStatus: 'synced',
               updatedAt: new Date().toISOString()
             });
-            if (candidate.uid !== auth.currentUser?.uid) {
+            if (result.authUid !== candidate.uid && candidate.uid !== auth.currentUser?.uid) {
               await deleteUserProfile(candidate.uid).catch(() => {});
             }
+          } else if (result.status === 'password_mismatch') {
+            await saveUserProfile({
+              ...candidate,
+              authSyncStatus: 'mismatch',
+              updatedAt: new Date().toISOString()
+            }).catch(() => {});
           }
+
+          await new Promise(resolve => setTimeout(resolve, 250));
         }
       } catch (err) {
         console.error('Background auth credential sync error:', err);

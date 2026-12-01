@@ -146,6 +146,7 @@ export const UserDetailModal: React.FC<UserDetailModalProps> = ({
   const [displayName, setDisplayName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [currentLoginPassword, setCurrentLoginPassword] = useState('');
   const [initialEmail, setInitialEmail] = useState('');
   const [initialPassword, setInitialPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -155,6 +156,7 @@ export const UserDetailModal: React.FC<UserDetailModalProps> = ({
   const [isSaving, setIsSaving] = useState(false);
   const [isSendingReset, setIsSendingReset] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
+  const [hasPasswordMismatch, setHasPasswordMismatch] = useState(false);
   const [successMessage, setSuccessMessage] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
 
@@ -162,9 +164,11 @@ export const UserDetailModal: React.FC<UserDetailModalProps> = ({
   useEffect(() => {
     if (isOpen) {
       setErrorMessage('');
+      setHasPasswordMismatch(false);
       setSuccessMessage('');
       setConfirmDelete(false);
       setShowPassword(false);
+      setCurrentLoginPassword('');
 
       if (user && mode === 'edit') {
         setDisplayName(user.displayName || '');
@@ -340,10 +344,14 @@ export const UserDetailModal: React.FC<UserDetailModalProps> = ({
     }
     setIsSendingReset(true);
     setErrorMessage('');
+    setHasPasswordMismatch(false);
     setSuccessMessage('');
     try {
-      await sendPasswordResetEmail(auth, email.trim().toLowerCase());
-      setSuccessMessage(`Password reset email successfully sent to ${email.trim()}.`);
+      const targetEmail = email.trim().toLowerCase();
+      await sendPasswordResetEmail(auth, targetEmail);
+      setSuccessMessage(
+        `Password reset email sent to ${targetEmail}. Ask the user to open the link in their inbox (or spam folder) to set a new password, then sign in.`
+      );
     } catch (err: any) {
       console.error('Password reset error:', err);
       setErrorMessage(err.message || 'Could not send password reset email.');
@@ -385,6 +393,7 @@ export const UserDetailModal: React.FC<UserDetailModalProps> = ({
     }
 
     setIsSaving(true);
+    setHasPasswordMismatch(false);
     try {
       const initialUid = mode === 'edit' && user ? user.uid : `metalogik-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
       let finalUid = initialUid;
@@ -395,10 +404,15 @@ export const UserDetailModal: React.FC<UserDetailModalProps> = ({
       let syncMessage: string | undefined;
 
       if (resolvedPassword && resolvedPassword.length >= 6) {
+        const previousPassCandidate = currentLoginPassword.trim()
+          ? currentLoginPassword.trim()
+          : initialEmail === emailTrimmed
+          ? initialPassword
+          : undefined;
         const syncResult = await syncUserAuthCredentials(
           emailTrimmed,
           resolvedPassword,
-          initialEmail === emailTrimmed ? initialPassword : undefined
+          previousPassCandidate
         );
         syncStatus = syncResult.status;
         syncMessage = syncResult.message;
@@ -407,13 +421,27 @@ export const UserDetailModal: React.FC<UserDetailModalProps> = ({
         }
       }
 
+      const authFailed = syncStatus === 'password_mismatch' || syncStatus === 'error';
+      const persistedPassword = authFailed
+        ? (mode === 'edit' ? user?.password : undefined)
+        : resolvedPassword;
+      const persistedSyncStatus: UserProfile['authSyncStatus'] =
+        syncStatus === 'created' || syncStatus === 'updated' || syncStatus === 'already_synced'
+          ? 'synced'
+          : syncStatus === 'password_mismatch'
+          ? 'mismatch'
+          : syncStatus === 'error'
+          ? 'error'
+          : user?.authSyncStatus;
+
       const updatedProfile: UserProfile = {
         ...(mode === 'edit' && user ? user : {}),
         uid: finalUid,
         email: emailTrimmed,
         displayName: displayName.trim(),
         permissions,
-        password: resolvedPassword,
+        password: persistedPassword,
+        authSyncStatus: persistedSyncStatus,
         createdAt,
         updatedAt: new Date().toISOString()
       };
@@ -425,9 +453,10 @@ export const UserDetailModal: React.FC<UserDetailModalProps> = ({
       }
 
       if (syncStatus === 'password_mismatch') {
+        setHasPasswordMismatch(true);
         setErrorMessage(
           syncMessage ||
-            'This email already has a different Firebase Auth password. Click "Send Reset Link" so the user can reset their login password.'
+            'This email already has a different password (or Google login) in Firebase Auth. Send a password reset link so the user can set their sign-in password.'
         );
         return;
       }
@@ -521,9 +550,24 @@ export const UserDetailModal: React.FC<UserDetailModalProps> = ({
         <form onSubmit={handleSubmit} className="p-6 space-y-6 max-h-[80vh] overflow-y-auto">
           {/* Notifications / Feedback */}
           {errorMessage && (
-            <div className="p-3 bg-red-50 border border-red-200 text-red-700 text-xs rounded-xl flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0 text-red-600" />
-              <span>{errorMessage}</span>
+            <div className="p-3 bg-red-50 border border-red-200 text-red-700 text-xs rounded-xl flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 text-red-600 mt-0.5" />
+              <div className="flex-1 space-y-2">
+                <span>{errorMessage}</span>
+                {hasPasswordMismatch && email.trim() && (
+                  <div>
+                    <button
+                      type="button"
+                      onClick={handleSendResetEmail}
+                      disabled={isSendingReset}
+                      className="inline-flex items-center gap-1.5 bg-red-600 hover:bg-red-700 text-white font-bold px-3 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      <Send className="w-3 h-3" />
+                      <span>{isSendingReset ? 'Sending Reset Email...' : `Send Password Reset Link to ${email.trim()}`}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
@@ -635,8 +679,28 @@ export const UserDetailModal: React.FC<UserDetailModalProps> = ({
                   {showPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                 </button>
               </div>
-              <p className="text-[11px] text-slate-400 mt-1">
-                Setting or changing a password here allows the user to log in immediately using these credentials.
+
+              {mode === 'edit' && (hasPasswordMismatch || user?.authSyncStatus === 'mismatch' || (password.trim() && password.trim() !== initialPassword)) && (
+                <div className={`mt-2.5 p-2.5 rounded-xl border ${
+                  hasPasswordMismatch || user?.authSyncStatus === 'mismatch'
+                    ? 'bg-amber-50 border-amber-200'
+                    : 'bg-white border-slate-200'
+                }`}>
+                  <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                    Current Login Password <span className="font-normal text-slate-500">(required only if Firebase Auth currently has a different password)</span>
+                  </label>
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    placeholder="Enter user's existing Firebase password, or use Send Reset Link above..."
+                    value={currentLoginPassword}
+                    onChange={(e) => setCurrentLoginPassword(e.target.value)}
+                    className="w-full text-xs bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-slate-800 font-mono focus:border-blue-500 focus:ring-1 focus:ring-blue-500 focus:outline-hidden"
+                  />
+                </div>
+              )}
+
+              <p className="text-[11px] text-slate-400 mt-1.5">
+                New accounts and accounts whose previous password matches will update immediately. If an existing account has an unknown older password, enter their Current Login Password or click "Send Reset Link".
               </p>
             </div>
           </div>

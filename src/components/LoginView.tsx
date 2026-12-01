@@ -2,7 +2,9 @@ import React, { useState } from 'react';
 import { auth, db } from '../firebase';
 import {
   signInWithEmailAndPassword,
-  sendPasswordResetEmail
+  sendPasswordResetEmail,
+  GoogleAuthProvider,
+  signInWithPopup
 } from 'firebase/auth';
 import {
   doc,
@@ -36,109 +38,151 @@ export default function LoginView({ onLoginSuccess }: LoginViewProps) {
 
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [showResetInError, setShowResetInError] = useState(false);
   const [successMsg, setSuccessMsg] = useState('');
+
+  const completeSignInProfile = async (
+    uid: string,
+    emailTrimmed: string,
+    signedInPassword?: string,
+    fallbackDisplayName?: string
+  ) => {
+    const matchedMetalogik = METALOGIK_DEFAULT_USERS.find(
+      u => u.email.toLowerCase() === emailTrimmed
+    );
+
+    const profileDoc = await getDoc(doc(db, 'users', uid));
+    if (profileDoc.exists()) {
+      const loadedProfile: UserProfile = {
+        ...(profileDoc.data() as UserProfile),
+        uid: profileDoc.id
+      };
+      const updates: Partial<UserProfile> = {};
+      if (signedInPassword && loadedProfile.password !== signedInPassword) {
+        loadedProfile.password = signedInPassword;
+        updates.password = signedInPassword;
+      }
+      if (loadedProfile.authSyncStatus !== 'synced') {
+        loadedProfile.authSyncStatus = 'synced';
+        updates.authSyncStatus = 'synced';
+      }
+      if (Object.keys(updates).length > 0) {
+        loadedProfile.updatedAt = new Date().toISOString();
+        updates.updatedAt = loadedProfile.updatedAt;
+        await setDoc(doc(db, 'users', uid), updates, { merge: true });
+      }
+      // Clean up any leftover placeholder doc with the same email
+      try {
+        const userSnapshot = await getDocs(collection(db, 'users'));
+        const duplicates = userSnapshot.docs.filter(d => {
+          const u = d.data() as UserProfile;
+          return d.id !== uid && (u.email || '').toLowerCase().trim() === emailTrimmed;
+        });
+        await Promise.all(
+          duplicates.map(d => deleteDoc(doc(db, 'users', d.id)).catch(() => {}))
+        );
+      } catch {}
+      onLoginSuccess(loadedProfile);
+      return;
+    }
+
+    // Check if an existing profile doc was created with a placeholder ID or by email
+    let existingProfile: UserProfile | null = null;
+    try {
+      const userSnapshot = await getDocs(collection(db, 'users'));
+      const matchingDocs = userSnapshot.docs.filter(d => {
+        const u = d.data() as UserProfile;
+        return (u.email || '').toLowerCase().trim() === emailTrimmed;
+      });
+      const foundDoc = matchingDocs[0];
+      if (foundDoc) {
+        existingProfile = {
+          ...(foundDoc.data() as UserProfile),
+          uid,
+          ...(signedInPassword ? { password: signedInPassword } : {}),
+          authSyncStatus: 'synced',
+          updatedAt: new Date().toISOString()
+        };
+        await setDoc(doc(db, 'users', uid), existingProfile, { merge: true });
+        await Promise.all(
+          matchingDocs
+            .filter(d => d.id !== uid)
+            .map(d => deleteDoc(doc(db, 'users', d.id)).catch(() => {}))
+        );
+      }
+    } catch (lookupErr) {
+      console.warn('Could not check existing profile by email:', lookupErr);
+    }
+
+    if (existingProfile) {
+      onLoginSuccess(existingProfile);
+      return;
+    }
+
+    const isMaster =
+      emailTrimmed === 'met91433@gmail.com' || matchedMetalogik?.perms?.isAdmin;
+    const perms: UserPermissions = matchedMetalogik?.perms || {
+      canReceive: Boolean(isMaster),
+      canInspect: Boolean(isMaster),
+      canQuote: Boolean(isMaster),
+      canCreateJobCard: Boolean(isMaster),
+      canStores: Boolean(isMaster),
+      canWorksheet: Boolean(isMaster),
+      canReporting: Boolean(isMaster),
+      canClose: Boolean(isMaster),
+      isAdmin: Boolean(isMaster)
+    };
+    const profile: UserProfile = {
+      uid,
+      email: emailTrimmed,
+      displayName:
+        matchedMetalogik?.name || fallbackDisplayName || emailTrimmed.split('@')[0],
+      ...(signedInPassword ? { password: signedInPassword } : {}),
+      authSyncStatus: 'synced',
+      permissions: perms,
+      createdAt: new Date().toISOString()
+    };
+    await setDoc(doc(db, 'users', uid), profile, { merge: true });
+    onLoginSuccess(profile);
+  };
 
   // Regular Sign-In Handler (accounts & passwords are managed in the Admin Center)
   const handleSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!email || !password) return;
     setErrorMsg('');
+    setShowResetInError(false);
     setSuccessMsg('');
     setIsLoading(true);
 
     try {
       const emailTrimmed = email.trim().toLowerCase();
-      const matchedMetalogik = METALOGIK_DEFAULT_USERS.find(
-        u => u.email.toLowerCase() === emailTrimmed
-      );
+      let activePassword = password;
+      let credential;
 
-      const credential = await signInWithEmailAndPassword(auth, emailTrimmed, password);
-      const uid = credential.user.uid;
-
-      // Fetch or update user profile document in Firestore
-      const profileDoc = await getDoc(doc(db, 'users', uid));
-      if (profileDoc.exists()) {
-        const loadedProfile: UserProfile = {
-          ...(profileDoc.data() as UserProfile),
-          uid: profileDoc.id
-        };
-        if (loadedProfile.password !== password) {
-          loadedProfile.password = password;
-          loadedProfile.updatedAt = new Date().toISOString();
-          await setDoc(
-            doc(db, 'users', uid),
-            { password, updatedAt: loadedProfile.updatedAt },
-            { merge: true }
-          );
-        }
-        // Clean up any leftover placeholder doc with the same email
-        try {
-          const userSnapshot = await getDocs(collection(db, 'users'));
-          const duplicates = userSnapshot.docs.filter(d => {
-            const u = d.data() as UserProfile;
-            return d.id !== uid && (u.email || '').toLowerCase().trim() === emailTrimmed;
-          });
-          await Promise.all(
-            duplicates.map(d => deleteDoc(doc(db, 'users', d.id)).catch(() => {}))
-          );
-        } catch {}
-        onLoginSuccess(loadedProfile);
-      } else {
-        // Check if an existing profile doc was created with a placeholder ID or by email
-        let existingProfile: UserProfile | null = null;
-        try {
-          const userSnapshot = await getDocs(collection(db, 'users'));
-          const matchingDocs = userSnapshot.docs.filter(d => {
-            const u = d.data() as UserProfile;
-            return (u.email || '').toLowerCase().trim() === emailTrimmed;
-          });
-          const foundDoc = matchingDocs[0];
-          if (foundDoc) {
-            existingProfile = {
-              ...(foundDoc.data() as UserProfile),
-              uid,
-              password,
-              updatedAt: new Date().toISOString()
-            };
-            await setDoc(doc(db, 'users', uid), existingProfile, { merge: true });
-            await Promise.all(
-              matchingDocs
-                .filter(d => d.id !== uid)
-                .map(d => deleteDoc(doc(db, 'users', d.id)).catch(() => {}))
-            );
-          }
-        } catch (lookupErr) {
-          console.warn('Could not check existing profile by email:', lookupErr);
-        }
-
-        if (existingProfile) {
-          onLoginSuccess(existingProfile);
+      try {
+        credential = await signInWithEmailAndPassword(auth, emailTrimmed, password);
+      } catch (primaryErr: any) {
+        // Fallback once with trimmed password in case of accidental leading/trailing whitespace
+        if (
+          (primaryErr?.code === 'auth/invalid-credential' ||
+            primaryErr?.code === 'auth/wrong-password') &&
+          password.trim() !== password &&
+          password.trim().length > 0
+        ) {
+          activePassword = password.trim();
+          credential = await signInWithEmailAndPassword(auth, emailTrimmed, activePassword);
         } else {
-          const isMaster =
-            emailTrimmed === 'met91433@gmail.com' || matchedMetalogik?.perms?.isAdmin;
-          const perms: UserPermissions = matchedMetalogik?.perms || {
-            canReceive: Boolean(isMaster),
-            canInspect: Boolean(isMaster),
-            canQuote: Boolean(isMaster),
-            canCreateJobCard: Boolean(isMaster),
-            canStores: Boolean(isMaster),
-            canWorksheet: Boolean(isMaster),
-            canReporting: Boolean(isMaster),
-            canClose: Boolean(isMaster),
-            isAdmin: Boolean(isMaster)
-          };
-          const profile: UserProfile = {
-            uid,
-            email: emailTrimmed,
-            displayName: matchedMetalogik?.name || emailTrimmed.split('@')[0],
-            password,
-            permissions: perms,
-            createdAt: new Date().toISOString()
-          };
-          await setDoc(doc(db, 'users', uid), profile, { merge: true });
-          onLoginSuccess(profile);
+          throw primaryErr;
         }
       }
+
+      await completeSignInProfile(
+        credential.user.uid,
+        emailTrimmed,
+        activePassword,
+        credential.user.displayName || undefined
+      );
     } catch (err: any) {
       console.error('Sign in error:', err);
       if (err.code === 'auth/user-not-found') {
@@ -146,19 +190,52 @@ export default function LoginView({ onLoginSuccess }: LoginViewProps) {
           'No login account found for this email. Please ask an administrator to set up your user account and password in the Admin Center.'
         );
       } else if (err.code === 'auth/wrong-password') {
+        setShowResetInError(true);
         setErrorMsg(
-          'Incorrect password. Please double-check your password or click "Forgot Password?".'
+          'Incorrect password. Please double-check your password or send yourself a password reset link.'
         );
       } else if (err.code === 'auth/invalid-credential') {
+        setShowResetInError(true);
         setErrorMsg(
-          'Invalid email or password. Double-check your credentials, click "Forgot Password?" to reset, or contact an administrator.'
+          'Invalid email or password. If this email already has a Google login or an older password, click "Send Password Reset Email" below or sign in with Google.'
+        );
+      } else if (err.code === 'auth/operation-not-allowed') {
+        setErrorMsg(
+          'Email/password sign-in is disabled in Firebase Console. Please sign in with Google or enable Email/Password sign-in in Firebase Authentication.'
         );
       } else if (err.code === 'auth/too-many-requests') {
+        setShowResetInError(true);
         setErrorMsg(
-          'Too many failed sign-in attempts. Please wait a few minutes or click "Forgot Password?" to reset.'
+          'Too many failed sign-in attempts. Please wait a few minutes or send a password reset email below.'
         );
       } else {
         setErrorMsg(err.message || 'Authentication failed.');
+      }
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  // Google Sign-In Handler (for Google-linked accounts & system administrators)
+  const handleGoogleSignIn = async () => {
+    setErrorMsg('');
+    setShowResetInError(false);
+    setSuccessMsg('');
+    setIsLoading(true);
+    try {
+      const provider = new GoogleAuthProvider();
+      const credential = await signInWithPopup(auth, provider);
+      const emailTrimmed = (credential.user.email || '').trim().toLowerCase();
+      await completeSignInProfile(
+        credential.user.uid,
+        emailTrimmed,
+        undefined,
+        credential.user.displayName || undefined
+      );
+    } catch (err: any) {
+      console.error('Google sign in error:', err);
+      if (err.code !== 'auth/popup-closed-by-user') {
+        setErrorMsg(err.message || 'Google sign-in failed.');
       }
     } finally {
       setIsLoading(false);
@@ -172,12 +249,13 @@ export default function LoginView({ onLoginSuccess }: LoginViewProps) {
       return;
     }
     setErrorMsg('');
+    setShowResetInError(false);
     setSuccessMsg('');
     try {
       const targetEmail = email.trim().toLowerCase();
       await sendPasswordResetEmail(auth, targetEmail);
       setSuccessMsg(
-        `Password reset instructions have been sent to ${targetEmail}. Please check your inbox.`
+        `Password reset instructions have been sent to ${targetEmail}. Please check your inbox and spam folder, set your password, then sign in here.`
       );
     } catch (err: any) {
       setErrorMsg(err.message || 'Failed to send password reset email.');
@@ -218,7 +296,21 @@ export default function LoginView({ onLoginSuccess }: LoginViewProps) {
           {errorMsg && (
             <div className="bg-red-50 text-red-800 border border-red-200 p-3 rounded-xl text-xs font-semibold flex items-start gap-2 mb-4 text-left">
               <ShieldAlert className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
-              <span className="flex-1">{errorMsg}</span>
+              <div className="flex-1 space-y-2">
+                <span>{errorMsg}</span>
+                {showResetInError && email.trim() && (
+                  <div>
+                    <button
+                      type="button"
+                      onClick={handleForgotPassword}
+                      className="inline-flex items-center gap-1.5 bg-red-600 hover:bg-red-700 text-white font-bold px-3 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer"
+                    >
+                      <Mail className="w-3 h-3" />
+                      <span>Send Password Reset Email to {email.trim()}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
@@ -289,6 +381,42 @@ export default function LoginView({ onLoginSuccess }: LoginViewProps) {
               <ArrowRight className="w-4 h-4" />
             </button>
           </form>
+
+          <div className="my-4 relative">
+            <div className="absolute inset-0 flex items-center">
+              <div className="w-full border-t border-slate-200" />
+            </div>
+            <div className="relative flex justify-center text-[11px] uppercase">
+              <span className="bg-white px-2.5 font-bold text-slate-400">or</span>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleGoogleSignIn}
+            disabled={isLoading}
+            className="w-full bg-white hover:bg-slate-50 text-slate-700 font-bold py-2.5 px-4 rounded-xl border border-slate-300 shadow-2xs transition-colors text-xs sm:text-sm disabled:opacity-55 cursor-pointer flex justify-center items-center gap-2"
+          >
+            <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                fill="#4285F4"
+                d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+              />
+              <path
+                fill="#34A853"
+                d="M12 24c3.3 0 6.08-1.09 8.1-2.96l-3.88-3.05c-1.09.73-2.48 1.16-4.22 1.16-3.24 0-5.99-2.19-6.97-5.13H1.03v3.14C3.04 21.14 7.21 24 12 24Z"
+              />
+              <path
+                fill="#FBBC05"
+                d="M5.03 14.02A7.18 7.18 0 0 1 4.65 12c0-.7.13-1.39.38-2.02V6.84H1.03A11.98 11.98 0 0 0 0 12c0 1.94.46 3.77 1.03 5.16l4-3.14Z"
+              />
+              <path
+                fill="#EA4335"
+                d="M12 4.85c1.8 0 3.41.62 4.68 1.84l3.51-3.51C18.08 1.19 15.3 0 12 0 7.21 0 3.04 2.86 1.03 6.84l4 3.14C6.01 7.04 8.76 4.85 12 4.85Z"
+              />
+            </svg>
+            <span>Sign in with Google</span>
+          </button>
         </div>
       </div>
     </div>

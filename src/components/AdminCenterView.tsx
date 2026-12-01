@@ -1273,11 +1273,27 @@ export default function AdminCenterView({
 
                       {/* Credentials & Security */}
                       <td className="py-3 px-3 align-top">
-                        {user.password ? (
+                        {user.authSyncStatus === 'mismatch' ? (
+                          <div className="space-y-0.5">
+                            <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-red-50 text-red-700 border border-red-200 text-[10px] font-bold">
+                              <AlertCircle className="w-3 h-3 text-red-600 shrink-0" />
+                              <span>Auth Password Out of Sync</span>
+                            </div>
+                            <p className="text-[10px] text-red-500 font-medium">Click to send password reset link</p>
+                          </div>
+                        ) : user.password && /^metalogik-/i.test(user.uid) ? (
+                          <div className="space-y-0.5">
+                            <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 text-amber-700 border border-amber-200 text-[10px] font-bold">
+                              <Key className="w-3 h-3 text-amber-600 shrink-0" />
+                              <span>Pending Login Sync</span>
+                            </div>
+                            <p className="text-[10px] text-slate-400">Syncing automatically or click to verify</p>
+                          </div>
+                        ) : user.password ? (
                           <div className="space-y-0.5">
                             <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold">
                               <Lock className="w-3 h-3 text-emerald-600 shrink-0" />
-                              <span>Custom Password Active</span>
+                              <span>Sign-In Active</span>
                             </div>
                             <p className="text-[10px] text-slate-400">Click to change or reset</p>
                           </div>
@@ -1285,7 +1301,7 @@ export default function AdminCenterView({
                           <div className="space-y-0.5">
                             <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-medium">
                               <Key className="w-3 h-3 text-slate-400 shrink-0" />
-                              <span>Standard Account</span>
+                              <span>No Password Set</span>
                             </div>
                             <p className="text-[10px] text-slate-400">Click to set password</p>
                           </div>

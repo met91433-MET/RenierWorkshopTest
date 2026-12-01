@@ -4,7 +4,9 @@ import {
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
   updatePassword,
-  signOut
+  signOut,
+  EmailAuthProvider,
+  linkWithCredential
 } from 'firebase/auth';
 import { getFirestore, doc, getDocFromServer, enableIndexedDbPersistence } from 'firebase/firestore';
 
@@ -73,8 +75,19 @@ export async function syncUserAuthCredentials(
       const authUid = cred.user.uid;
       await signOut(helperAuth).catch(() => {});
       return { authUid, status: 'already_synced' };
-    } catch {
-      // Continue to password update or user creation
+    } catch (verifyErr: any) {
+      if (verifyErr?.code === 'auth/operation-not-allowed') {
+        return {
+          status: 'error',
+          message: 'Email/Password sign-in is not enabled in Firebase Authentication Console.'
+        };
+      }
+      if (verifyErr?.code === 'auth/too-many-requests') {
+        return {
+          status: 'error',
+          message: 'Too many authentication checks right now. Please wait a minute and try again.'
+        };
+      }
     }
 
     // 2. If we know the previous password and it differs, sign in with previous password and updatePassword
@@ -86,11 +99,33 @@ export async function syncUserAuthCredentials(
         await signOut(helperAuth).catch(() => {});
         return { authUid, status: 'updated' };
       } catch {
-        // Continue to try creating the Auth account if it doesn't exist yet
+        // Continue to current-user update or account creation
       }
     }
 
-    // 3. Create the Firebase Auth account if it doesn't exist yet
+    // 3. If the admin is updating their OWN currently signed-in account, link or update directly
+    if (auth.currentUser && auth.currentUser.email?.toLowerCase().trim() === emailTrimmed) {
+      const hasPasswordProvider = auth.currentUser.providerData.some(p => p.providerId === 'password');
+      try {
+        if (!hasPasswordProvider) {
+          const emailCred = EmailAuthProvider.credential(emailTrimmed, nextPass);
+          await linkWithCredential(auth.currentUser, emailCred);
+          return { authUid: auth.currentUser.uid, status: 'created' };
+        } else {
+          await updatePassword(auth.currentUser, nextPass);
+          return { authUid: auth.currentUser.uid, status: 'updated' };
+        }
+      } catch (selfErr: any) {
+        if (selfErr?.code === 'auth/requires-recent-login') {
+          return {
+            status: 'password_mismatch',
+            message: 'Please sign out and sign back in (or click "Send Reset Link") to update your own password.'
+          };
+        }
+      }
+    }
+
+    // 4. Create the Firebase Auth account if it doesn't exist yet
     try {
       const cred = await createUserWithEmailAndPassword(helperAuth, emailTrimmed, nextPass);
       const authUid = cred.user.uid;
@@ -100,7 +135,13 @@ export async function syncUserAuthCredentials(
       if (createErr?.code === 'auth/email-already-in-use') {
         return {
           status: 'password_mismatch',
-          message: 'This email already has a different Firebase Auth password. Click "Send Reset Link" so the user can reset their login password.'
+          message: 'This email already has a different password (or Google login) in Firebase Auth. Click "Send Reset Link" so the user can set their sign-in password.'
+        };
+      }
+      if (createErr?.code === 'auth/operation-not-allowed') {
+        return {
+          status: 'error',
+          message: 'Email/Password sign-in is disabled in Firebase Authentication Console.'
         };
       }
       return {

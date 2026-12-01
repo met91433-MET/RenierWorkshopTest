@@ -15,6 +15,7 @@ export interface UserProfile {
   email: string;
   displayName?: string;
   password?: string;
+  authSyncStatus?: 'synced' | 'mismatch' | 'pending' | 'error';
   roleTitle?: string;
   permissions: UserPermissions;
   createdAt: string;
