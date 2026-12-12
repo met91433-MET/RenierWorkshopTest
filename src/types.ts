@@ -84,7 +84,9 @@ export interface ToolStockItem {
   employeeNumber: string; // "Stores" when in stock, clock number when signed out
   signOutDate: string; // YYYY-MM-DD or empty
   dateReturn: string; // YYYY-MM-DD or empty
-  status: 'In Stock' | 'Signed Out';
+  scrappedDate?: string; // YYYY-MM-DD or empty
+  notes?: string;
+  status: 'In Stock' | 'Signed Out' | 'Broken / Scrapped';
   createdAt?: string;
   updatedAt?: string;
 }
@@ -117,10 +119,11 @@ export interface ToolLog {
   toolId?: string;
   toolDescription: string;
   toolTypeSize: string;
-  action: 'Signed Out' | 'Returned' | 'Added' | 'Deleted' | string;
+  action: 'Signed Out' | 'Returned' | 'Added' | 'Deleted' | 'Broken / Scrapped' | string;
   clockNumber?: string;
   actionDate: string; // ISO timestamp
   loggedBy?: string;
+  notes?: string;
 }
 
 // Worksheet Dashboard Types

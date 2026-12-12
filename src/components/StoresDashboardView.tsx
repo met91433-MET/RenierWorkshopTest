@@ -39,7 +39,8 @@ import {
   Layers,
   Trash2,
   RefreshCw,
-  HardHat
+  HardHat,
+  AlertTriangle
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 
@@ -131,6 +132,12 @@ export default function StoresDashboardView({ currentUser, jobs = [], machines =
     description: string;
   } | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
+
+  // 6. Mark Tool Broken / Scrapped Modal
+  const [selectedToolForScrap, setSelectedToolForScrap] = useState<ToolStockItem | null>(null);
+  const [scrapNotes, setScrapNotes] = useState('');
+  const [scrapQty, setScrapQty] = useState(1);
+  const [isMarkingScrap, setIsMarkingScrap] = useState(false);
 
   // Load & Auto-Sync All Stores Data
   useEffect(() => {
@@ -268,6 +275,146 @@ export default function StoresDashboardView({ currentUser, jobs = [], machines =
       ]);
     } catch (err) {
       console.error("Error returning tool:", err);
+    }
+  };
+
+  // Open Modal to Mark Tool as Broken / Scrapped
+  const handleOpenScrapToolModal = (tool: ToolStockItem) => {
+    setSelectedToolForScrap(tool);
+    setScrapNotes('');
+    setScrapQty(Math.max(1, Number(tool.quantity) || 1));
+  };
+
+  // Confirm Marking Tool as Broken / Scrapped and Log in Red
+  const handleConfirmMarkBrokenScrapped = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!selectedToolForScrap || isMarkingScrap) return;
+
+    setIsMarkingScrap(true);
+    const currentQty = Math.max(1, Number(selectedToolForScrap.quantity) || 1);
+    const qtyToScrap = Math.min(currentQty, Math.max(1, Number(scrapQty) || currentQty));
+    const today = new Date().toISOString().slice(0, 10);
+    const nowIso = new Date().toISOString();
+    const notesTrimmed = scrapNotes.trim();
+    const holderClock =
+      selectedToolForScrap.status === 'Signed Out' && selectedToolForScrap.employeeNumber
+        ? selectedToolForScrap.employeeNumber
+        : 'Stores';
+
+    const logNotesParts: string[] = [];
+    if (qtyToScrap < currentQty) {
+      logNotesParts.push(`Qty Broken / Scrapped: ${qtyToScrap} of ${currentQty}`);
+    }
+    if (notesTrimmed) {
+      logNotesParts.push(notesTrimmed);
+    }
+    const combinedLogNotes = logNotesParts.join(' — ');
+
+    const newLog: ToolLog = {
+      id: `tlog-${Date.now()}`,
+      toolId: selectedToolForScrap.id,
+      toolDescription: selectedToolForScrap.description,
+      toolTypeSize: selectedToolForScrap.typeSize,
+      action: 'Broken / Scrapped',
+      clockNumber: holderClock,
+      actionDate: nowIso,
+      loggedBy: currentUser?.displayName || currentUser?.email || 'Stores Controller',
+      ...(combinedLogNotes ? { notes: combinedLogNotes } : {})
+    };
+
+    try {
+      if (qtyToScrap >= currentQty) {
+        const updatedTool: ToolStockItem = {
+          ...selectedToolForScrap,
+          status: 'Broken / Scrapped',
+          scrappedDate: today,
+          notes: notesTrimmed || selectedToolForScrap.notes || '',
+          updatedAt: nowIso
+        };
+
+        setTools(prev => prev.map(t => (t.id === updatedTool.id ? updatedTool : t)));
+        setToolLogs(prev => [newLog, ...prev]);
+        setSelectedToolForScrap(null);
+
+        await Promise.all([
+          saveToolStockItem(updatedTool),
+          saveToolLog(newLog)
+        ]);
+      } else {
+        const remainingTool: ToolStockItem = {
+          ...selectedToolForScrap,
+          quantity: currentQty - qtyToScrap,
+          updatedAt: nowIso
+        };
+        const scrappedToolRecord: ToolStockItem = {
+          id: `tool-scrap-${Date.now()}`,
+          description: selectedToolForScrap.description,
+          typeSize: selectedToolForScrap.typeSize,
+          quantity: qtyToScrap,
+          addedDate: selectedToolForScrap.addedDate || today,
+          employeeNumber: holderClock,
+          signOutDate: selectedToolForScrap.signOutDate || '',
+          dateReturn: selectedToolForScrap.dateReturn || '',
+          scrappedDate: today,
+          notes: notesTrimmed || '',
+          status: 'Broken / Scrapped',
+          createdAt: nowIso,
+          updatedAt: nowIso
+        };
+
+        setTools(prev => [scrappedToolRecord, ...prev.map(t => (t.id === remainingTool.id ? remainingTool : t))]);
+        setToolLogs(prev => [newLog, ...prev]);
+        setSelectedToolForScrap(null);
+
+        await Promise.all([
+          saveToolStockItem(remainingTool),
+          saveToolStockItem(scrappedToolRecord),
+          saveToolLog(newLog)
+        ]);
+      }
+    } catch (err) {
+      console.error("Error marking tool as broken/scrapped:", err);
+    } finally {
+      setIsMarkingScrap(false);
+    }
+  };
+
+  // Restore a Broken / Scrapped Tool back to In Stock
+  const handleRestoreBrokenTool = async (tool: ToolStockItem) => {
+    const today = new Date().toISOString().slice(0, 10);
+    const nowIso = new Date().toISOString();
+    const updatedTool: ToolStockItem = {
+      ...tool,
+      status: 'In Stock',
+      employeeNumber: 'Stores',
+      signOutDate: '',
+      dateReturn: today,
+      scrappedDate: '',
+      updatedAt: nowIso
+    };
+
+    const newLog: ToolLog = {
+      id: `tlog-${Date.now()}`,
+      toolId: tool.id,
+      toolDescription: tool.description,
+      toolTypeSize: tool.typeSize,
+      action: 'Returned',
+      clockNumber: 'Stores',
+      actionDate: nowIso,
+      loggedBy: currentUser?.displayName || currentUser?.email || 'Stores Controller',
+      notes: 'Restored to stock from Broken / Scrapped'
+    };
+
+    setTools(prev => prev.map(t => (t.id === updatedTool.id ? updatedTool : t)));
+    setToolLogs(prev => [newLog, ...prev]);
+
+    try {
+      await Promise.all([
+        saveToolStockItem(updatedTool),
+        saveToolLog(newLog)
+      ]);
+    } catch (err) {
+      console.error("Error restoring tool to stock:", err);
     }
   };
 
@@ -499,7 +646,8 @@ export default function StoresDashboardView({ currentUser, jobs = [], machines =
       t.description.toLowerCase().includes(q) ||
       t.typeSize.toLowerCase().includes(q) ||
       t.employeeNumber.toLowerCase().includes(q) ||
-      t.status.toLowerCase().includes(q);
+      t.status.toLowerCase().includes(q) ||
+      (t.notes && t.notes.toLowerCase().includes(q));
   });
 
   const filteredConsumables = consumables.filter(c => {
@@ -526,13 +674,15 @@ export default function StoresDashboardView({ currentUser, jobs = [], machines =
       tl.toolTypeSize.toLowerCase().includes(q) ||
       (tl.clockNumber && tl.clockNumber.toLowerCase().includes(q)) ||
       tl.action.toLowerCase().includes(q) ||
-      (tl.loggedBy && tl.loggedBy.toLowerCase().includes(q));
+      (tl.loggedBy && tl.loggedBy.toLowerCase().includes(q)) ||
+      (tl.notes && tl.notes.toLowerCase().includes(q));
   });
 
   // KPI calculations
   const totalToolsCount = tools.length;
   const signedOutToolsCount = tools.filter(t => t.status === 'Signed Out').length;
   const inStockToolsCount = tools.filter(t => t.status === 'In Stock').length;
+  const brokenScrappedToolsCount = tools.filter(t => t.status === 'Broken / Scrapped').length;
 
   const totalConsumableItems = consumables.length;
   const totalConsumablesQuantity = consumables.reduce((acc, c) => acc + c.quantity, 0);
@@ -682,7 +832,7 @@ export default function StoresDashboardView({ currentUser, jobs = [], machines =
       {activeStoresMode === 'tools' && (
         <motion.div initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} className="space-y-4">
           {/* KPI Summary Cards */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs flex items-center gap-3">
               <div className="p-3 bg-blue-50 text-blue-700 rounded-xl">
                 <Wrench className="w-5 h-5" />
@@ -712,6 +862,16 @@ export default function StoresDashboardView({ currentUser, jobs = [], machines =
                 <p className="text-lg font-black text-blue-700">{signedOutToolsCount} Items</p>
               </div>
             </div>
+
+            <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs flex items-center gap-3">
+              <div className="p-3 bg-red-50 text-red-700 rounded-xl">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div>
+                <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Broken / Scrapped</p>
+                <p className="text-lg font-black text-red-700">{brokenScrappedToolsCount} Items</p>
+              </div>
+            </div>
           </div>
 
           {/* Tools Table */}
@@ -735,10 +895,24 @@ export default function StoresDashboardView({ currentUser, jobs = [], machines =
                   {filteredTools.length > 0 ? (
                     filteredTools.map((tool) => {
                       const isInStock = tool.status === 'In Stock';
+                      const isBrokenScrapped = tool.status === 'Broken / Scrapped';
                       return (
-                        <tr key={tool.id} className="hover:bg-slate-50/80 transition-colors">
+                        <tr
+                          key={tool.id}
+                          className={`transition-colors ${
+                            isBrokenScrapped
+                              ? 'bg-red-50/50 hover:bg-red-50/90 border-l-4 border-l-red-500'
+                              : 'hover:bg-slate-50/80'
+                          }`}
+                        >
                           <td className="p-3.5 pl-5 font-bold text-slate-900">
-                            {tool.description}
+                            <div className={isBrokenScrapped ? 'text-red-900' : ''}>{tool.description}</div>
+                            {isBrokenScrapped && (tool.scrappedDate || tool.notes) && (
+                              <div className="text-[11px] font-semibold text-red-600 mt-0.5">
+                                {tool.scrappedDate ? `Scrapped ${tool.scrappedDate}` : 'Broken / Scrapped'}
+                                {tool.notes ? ` — ${tool.notes}` : ''}
+                              </div>
+                            )}
                           </td>
                           <td className="p-3.5 text-slate-600 font-semibold">
                             {tool.typeSize}
@@ -750,7 +924,12 @@ export default function StoresDashboardView({ currentUser, jobs = [], machines =
                             {tool.addedDate || 'N/A'}
                           </td>
                           <td className="p-3.5">
-                            {isInStock ? (
+                            {isBrokenScrapped ? (
+                              <span className="font-mono font-extrabold text-red-800 bg-red-100 px-2.5 py-1 rounded-lg border border-red-200 flex items-center gap-1 w-fit">
+                                <AlertTriangle className="w-3.5 h-3.5 text-red-600" />
+                                {tool.employeeNumber && tool.employeeNumber !== 'Stores' ? tool.employeeNumber : 'Stores'}
+                              </span>
+                            ) : isInStock ? (
                               <span className="font-extrabold text-slate-700 bg-slate-100 px-2.5 py-1 rounded-lg border border-slate-200">
                                 Stores
                               </span>
@@ -776,26 +955,52 @@ export default function StoresDashboardView({ currentUser, jobs = [], machines =
                             )}
                           </td>
                           <td className="p-3.5 text-center">
-                            {isInStock ? (
-                              /* GREEN IN STOCK BUTTON -> Clicking opens Sign Out Modal */
-                              <button
-                                onClick={() => handleOpenSignOutToolModal(tool)}
-                                className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-[11px] rounded-xl shadow-2xs transition-all cursor-pointer flex items-center gap-1.5 mx-auto hover:scale-102"
-                                title="Click to Sign Out Tool"
-                              >
-                                <CheckCircle2 className="w-3.5 h-3.5" />
-                                <span>In Stock (Sign Out)</span>
-                              </button>
+                            {isBrokenScrapped ? (
+                              <div className="flex items-center justify-center gap-1.5 flex-wrap">
+                                <span className="px-3 py-1.5 bg-red-600 text-white font-black text-[11px] rounded-xl shadow-2xs inline-flex items-center gap-1.5">
+                                  <AlertTriangle className="w-3.5 h-3.5" />
+                                  <span>Broken / Scrapped</span>
+                                </span>
+                                <button
+                                  onClick={() => handleRestoreBrokenTool(tool)}
+                                  className="px-2.5 py-1.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 font-bold text-[11px] rounded-xl transition-all cursor-pointer"
+                                  title="Restore tool back to In Stock"
+                                >
+                                  Restore
+                                </button>
+                              </div>
                             ) : (
-                              /* BLUE SIGNED OUT BUTTON -> Clicking slides/toggles back to In Stock */
-                              <button
-                                onClick={() => handleReturnTool(tool)}
-                                className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white font-black text-[11px] rounded-xl shadow-2xs transition-all cursor-pointer flex items-center gap-1.5 mx-auto hover:scale-102"
-                                title="Click to Return Tool to Stores"
-                              >
-                                <ArrowRightLeft className="w-3.5 h-3.5" />
-                                <span>Signed Out (Return Tool)</span>
-                              </button>
+                              <div className="flex items-center justify-center gap-1.5 flex-wrap">
+                                {isInStock ? (
+                                  /* GREEN IN STOCK BUTTON -> Clicking opens Sign Out Modal */
+                                  <button
+                                    onClick={() => handleOpenSignOutToolModal(tool)}
+                                    className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-[11px] rounded-xl shadow-2xs transition-all cursor-pointer flex items-center gap-1.5 hover:scale-102"
+                                    title="Click to Sign Out Tool"
+                                  >
+                                    <CheckCircle2 className="w-3.5 h-3.5" />
+                                    <span>In Stock (Sign Out)</span>
+                                  </button>
+                                ) : (
+                                  /* BLUE SIGNED OUT BUTTON -> Clicking slides/toggles back to In Stock */
+                                  <button
+                                    onClick={() => handleReturnTool(tool)}
+                                    className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white font-black text-[11px] rounded-xl shadow-2xs transition-all cursor-pointer flex items-center gap-1.5 hover:scale-102"
+                                    title="Click to Return Tool to Stores"
+                                  >
+                                    <ArrowRightLeft className="w-3.5 h-3.5" />
+                                    <span>Signed Out (Return Tool)</span>
+                                  </button>
+                                )}
+                                <button
+                                  onClick={() => handleOpenScrapToolModal(tool)}
+                                  className="px-2.5 py-1.5 bg-red-50 hover:bg-red-600 text-red-700 hover:text-white border border-red-200 hover:border-red-600 font-extrabold text-[11px] rounded-xl transition-all cursor-pointer flex items-center gap-1"
+                                  title="Mark stock as Broken / Scrapped and add to Tools Log"
+                                >
+                                  <AlertTriangle className="w-3.5 h-3.5" />
+                                  <span>Broken / Scrapped</span>
+                                </button>
+                              </div>
                             )}
                           </td>
                           <td className="p-3.5 pr-5 text-right">
@@ -838,7 +1043,7 @@ export default function StoresDashboardView({ currentUser, jobs = [], machines =
                 Tools Log
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Audit trail of all tool sign-outs, returns, additions, and deletions.
+                Audit trail of all tool sign-outs, returns, additions, deletions, and broken/scrapped items.
               </p>
             </div>
           </div>
@@ -864,37 +1069,62 @@ export default function StoresDashboardView({ currentUser, jobs = [], machines =
                       const isReturned = log.action === 'Returned';
                       const isAdded = log.action === 'Added';
                       const isDeleted = log.action === 'Deleted';
+                      const isBrokenScrapped =
+                        log.action === 'Broken / Scrapped' || /broken|scrapped/i.test(log.action);
 
-                      const badgeStyle = isSignedOut
+                      const badgeStyle = isBrokenScrapped
+                        ? 'bg-red-600 text-white border-red-700 shadow-2xs'
+                        : isSignedOut
                         ? 'bg-blue-50 text-blue-800 border-blue-200'
                         : isReturned
                         ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
                         : isAdded
                         ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
-                        : 'bg-red-50 text-red-800 border-red-200';
+                        : isDeleted
+                        ? 'bg-slate-100 text-slate-700 border-slate-300'
+                        : 'bg-slate-100 text-slate-700 border-slate-200';
 
                       return (
-                        <tr key={log.id} className="hover:bg-slate-50/80 transition-colors">
-                          <td className="p-3.5 pl-5 font-mono text-slate-600">
+                        <tr
+                          key={log.id}
+                          className={`transition-colors ${
+                            isBrokenScrapped
+                              ? 'bg-red-50 hover:bg-red-100/80 border-l-4 border-l-red-600'
+                              : 'hover:bg-slate-50/80'
+                          }`}
+                        >
+                          <td className={`p-3.5 pl-5 font-mono ${isBrokenScrapped ? 'text-red-700 font-semibold' : 'text-slate-600'}`}>
                             {new Date(log.actionDate).toLocaleString()}
                           </td>
-                          <td className="p-3.5 font-bold text-slate-900">
-                            {log.toolDescription}
+                          <td className={`p-3.5 font-bold ${isBrokenScrapped ? 'text-red-900' : 'text-slate-900'}`}>
+                            <div>{log.toolDescription}</div>
+                            {log.notes && (
+                              <div className={`text-[11px] font-semibold mt-0.5 ${isBrokenScrapped ? 'text-red-700' : 'text-slate-500'}`}>
+                                {log.notes}
+                              </div>
+                            )}
                           </td>
-                          <td className="p-3.5 text-slate-600 font-semibold">
+                          <td className={`p-3.5 font-semibold ${isBrokenScrapped ? 'text-red-800' : 'text-slate-600'}`}>
                             {log.toolTypeSize}
                           </td>
                           <td className="p-3.5 text-center">
-                            <span className={`px-2.5 py-1 rounded-lg border text-[11px] font-extrabold inline-block ${badgeStyle}`}>
-                              {log.action}
+                            <span className={`px-2.5 py-1 rounded-lg border text-[11px] font-extrabold inline-flex items-center gap-1 ${badgeStyle}`}>
+                              {isBrokenScrapped && <AlertTriangle className="w-3 h-3" />}
+                              <span>{log.action}</span>
                             </span>
                           </td>
                           <td className="p-3.5">
-                            <span className="font-mono font-extrabold text-slate-800 bg-slate-100 px-2.5 py-1 rounded-lg border border-slate-200">
+                            <span
+                              className={`font-mono font-extrabold px-2.5 py-1 rounded-lg border ${
+                                isBrokenScrapped
+                                  ? 'text-red-900 bg-red-100 border-red-300'
+                                  : 'text-slate-800 bg-slate-100 border-slate-200'
+                              }`}
+                            >
                               {log.clockNumber || 'Stores'}
                             </span>
                           </td>
-                          <td className="p-3.5 text-slate-500 font-medium">
+                          <td className={`p-3.5 font-medium ${isBrokenScrapped ? 'text-red-800' : 'text-slate-500'}`}>
                             {log.loggedBy || 'Stores'}
                           </td>
                           <td className="p-3.5 pr-5 text-right">
@@ -1589,6 +1819,90 @@ export default function StoresDashboardView({ currentUser, jobs = [], machines =
                   <span>{isDeleting ? "Deleting..." : "Delete Permanently"}</span>
                 </button>
               </div>
+            </motion.div>
+          </div>
+        )}
+
+        {/* MODAL 6: MARK TOOL BROKEN / SCRAPPED */}
+        {selectedToolForScrap && (
+          <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs z-50 flex items-center justify-center p-4">
+            <motion.div initial={{ scale: 0.95, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.95, opacity: 0 }} className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-red-200 space-y-4">
+              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="p-2.5 bg-red-50 text-red-600 rounded-xl border border-red-100">
+                    <AlertTriangle className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-extrabold text-slate-900">Mark Tool Broken / Scrapped</h3>
+                    <p className="text-xs text-slate-500">Log damaged or scrapped stock in Tools Log</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedToolForScrap(null)}
+                  className="p-1 text-slate-400 hover:text-slate-600 rounded-lg cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="bg-red-50/70 p-3.5 rounded-xl border border-red-200 text-xs space-y-1">
+                <p className="font-extrabold text-red-950">{selectedToolForScrap.description}</p>
+                <p className="text-red-700 font-semibold">
+                  Type/Size: {selectedToolForScrap.typeSize} • Qty: {selectedToolForScrap.quantity}
+                  {selectedToolForScrap.status === 'Signed Out' && selectedToolForScrap.employeeNumber
+                    ? ` • Held by Clock #${selectedToolForScrap.employeeNumber}`
+                    : ' • In Stores'}
+                </p>
+              </div>
+
+              <form onSubmit={handleConfirmMarkBrokenScrapped} className="space-y-4 text-xs">
+                {selectedToolForScrap.quantity > 1 && (
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">
+                      Quantity Broken / Scrapped (max {selectedToolForScrap.quantity})
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={selectedToolForScrap.quantity}
+                      value={scrapQty}
+                      onChange={(e) => setScrapQty(Number(e.target.value))}
+                      className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 font-bold text-slate-900 focus:outline-hidden focus:border-red-500"
+                    />
+                  </div>
+                )}
+
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Reason / Notes (Optional)</label>
+                  <input
+                    type="text"
+                    placeholder="e.g. Worn beyond tolerance, snapped tip, damaged..."
+                    value={scrapNotes}
+                    onChange={(e) => setScrapNotes(e.target.value)}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 font-semibold text-slate-900 focus:outline-hidden focus:border-red-500"
+                  />
+                </div>
+
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    disabled={isMarkingScrap}
+                    onClick={() => setSelectedToolForScrap(null)}
+                    className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs rounded-xl transition-all cursor-pointer disabled:opacity-50"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isMarkingScrap}
+                    className="px-5 py-2 bg-red-600 hover:bg-red-700 text-white font-extrabold text-xs rounded-xl shadow-xs transition-all cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    <AlertTriangle className="w-4 h-4" />
+                    <span>{isMarkingScrap ? 'Saving...' : 'Mark Broken / Scrapped'}</span>
+                  </button>
+                </div>
+              </form>
             </motion.div>
           </div>
         )}

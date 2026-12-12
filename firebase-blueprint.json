@@ -219,6 +219,8 @@
         "employeeNumber": { "type": "string" },
         "signOutDate": { "type": "string" },
         "dateReturn": { "type": "string" },
+        "scrappedDate": { "type": "string" },
+        "notes": { "type": "string" },
         "status": { "type": "string" },
         "createdAt": { "type": "string" },
         "updatedAt": { "type": "string" }
@@ -260,7 +262,7 @@
     },
     "ToolLog": {
       "title": "Tool Log",
-      "description": "Log of tool sign outs, returns, additions and deletions",
+      "description": "Log of tool sign outs, returns, additions, deletions, and broken/scrapped items",
       "type": "object",
       "properties": {
         "id": { "type": "string" },
@@ -270,7 +272,8 @@
         "action": { "type": "string" },
         "clockNumber": { "type": "string" },
         "actionDate": { "type": "string" },
-        "loggedBy": { "type": "string" }
+        "loggedBy": { "type": "string" },
+        "notes": { "type": "string" }
       },
       "required": ["id", "toolDescription", "action", "actionDate"]
     },
