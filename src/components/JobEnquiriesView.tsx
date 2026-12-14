@@ -6,6 +6,7 @@ import JobCardDocument from './JobCardDocument';
 import CameraCaptureModal from './CameraCaptureModal';
 import PreQuoteDocumentModal, { PreQuoteGroup } from './PreQuoteDocumentModal';
 import { openInNewWindow } from '../utils/printDoc';
+import { computePreQuoteGroupTotalCost, filterStepsForJob, stripJobPrefixFromStepName, computeJobPreQuoteCost } from '../utils/preQuoteHelpers';
 import { 
   Archive, 
   Search, 
@@ -91,12 +92,7 @@ export default function JobEnquiriesView({
       jobs: groupJobs,
       customerName: job.customerName,
       deliveryNotes: Array.from(new Set(groupJobs.map(j => j.deliveryNoteNumber).filter(Boolean))),
-      totalCost: groupJobs.reduce((sum, j) => {
-        if (j.preQuoteDetails?.steps && j.preQuoteDetails.steps.length > 0) {
-          return sum + j.preQuoteDetails.steps.reduce((stSum, st) => stSum + (st.price * (st.quantity || 1)), 0);
-        }
-        return sum + (j.preQuoteDetails?.totalCost || 0);
-      }, 0),
+      totalCost: computePreQuoteGroupTotalCost(groupJobs),
       quotedBy: job.preQuoteDetails?.quotedBy || 'Estimator',
       quotedAt: job.preQuoteDetails?.quotedAt || job.dateReceived,
       hasJobCard: Boolean(job.jobCardDetails?.jobCardNumber),
@@ -209,14 +205,10 @@ export default function JobEnquiriesView({
     const totalWorksheetHours = worksheets.reduce((sum, w) => sum + (w.durationHours || 0), 0);
     const totalLines = worksheets.length;
 
-    const prefix = `${job.id} - `;
-    const rawSteps = job.preQuoteDetails?.steps || [];
+    const rawSteps = filterStepsForJob(job.preQuoteDetails?.steps, job.id, jobs);
 
     const steps = rawSteps.map((s, idx) => {
-      let clean = (s.stepName || '').trim();
-      if (clean.startsWith(prefix)) {
-        clean = clean.substring(prefix.length).trim();
-      }
+      const clean = stripJobPrefixFromStepName(s.stepName || '', job.id);
       return {
         stepIndex: idx + 1,
         rawName: s.stepName || '',
@@ -1400,7 +1392,7 @@ export default function JobEnquiriesView({
                               <div>
                                 <p className="text-[10px] font-bold text-slate-400 uppercase">Total Estimated Cost</p>
                                 <p className="font-mono font-bold text-purple-700 mt-0.5">
-                                  R {(selectedJob.preQuoteDetails.totalCost ?? selectedJob.preQuoteDetails.steps.reduce((sum, s) => sum + (s.price * (s.quantity || 1)), 0)).toLocaleString('en-ZA', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                  R {computeJobPreQuoteCost(selectedJob, jobs).toLocaleString('en-ZA', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                                 </p>
                               </div>
                             </div>

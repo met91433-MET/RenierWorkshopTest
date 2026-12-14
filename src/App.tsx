@@ -546,6 +546,9 @@ export default function App() {
     // Optimistically update both jobs and notifications
     setJobs(prev => prev.filter(j => j.id !== id));
     setNotifications(prev => prev.filter(n => n.jobId !== id && n.jobNo !== id));
+    if (selectedJobContext?.id === id) {
+      setSelectedJobContext(null);
+    }
     try {
       await deleteJob(id);
     } catch (err) {
@@ -601,7 +604,20 @@ export default function App() {
   const handleUpdateJob = async (updatedJob: Job) => {
     const previousJob = jobs.find(j => j.id === updatedJob.id);
     setJobs(prev => prev.map(j => j.id === updatedJob.id ? updatedJob : j));
-    await saveJob(updatedJob);
+    if (selectedJobContext?.id === updatedJob.id) {
+      setSelectedJobContext(updatedJob);
+    }
+    try {
+      await saveJob(updatedJob);
+    } catch (err) {
+      if (previousJob) {
+        setJobs(prev => prev.map(j => j.id === updatedJob.id ? previousJob : j));
+        if (selectedJobContext?.id === updatedJob.id) {
+          setSelectedJobContext(previousJob);
+        }
+      }
+      throw err;
+    }
     const displayJobNo = updatedJob.jobCardDetails?.jobCardNumber || updatedJob.id;
 
     // Check stage transitions to alert relevant roles:
@@ -866,6 +882,10 @@ export default function App() {
       />
     );
   }
+
+  const resolvedSelectedJobContext = selectedJobContext
+    ? (jobs.find(j => j.id === selectedJobContext.id) || selectedJobContext)
+    : null;
 
   // Navigation Items
   const navigationItems = [
@@ -1156,6 +1176,7 @@ export default function App() {
                   componentsList={componentsList} 
                   customColumns={customColumns} 
                   onSaveJobs={handleSaveJobs}
+                  onUpdateJob={handleUpdateJob}
                   currentUser={userProfile}
                   existingJobs={jobs}
                 />
@@ -1163,36 +1184,36 @@ export default function App() {
 
               {activeTab === 'inspection' && (
                 <InspectionView 
-                  jobs={selectedJobContext ? [selectedJobContext, ...jobs.filter(j => j.id !== selectedJobContext.id)] : jobs}
+                  jobs={resolvedSelectedJobContext ? [resolvedSelectedJobContext, ...jobs.filter(j => j.id !== resolvedSelectedJobContext.id)] : jobs}
                   onUpdateJob={handleUpdateJob}
                   currentUser={userProfile}
-                  initialJob={selectedJobContext}
+                  initialJob={resolvedSelectedJobContext}
                 />
               )}
 
               {activeTab === 'quoting' && (
                 <PreQuoteView 
-                  jobs={selectedJobContext ? [selectedJobContext, ...jobs.filter(j => j.id !== selectedJobContext.id)] : jobs}
+                  jobs={resolvedSelectedJobContext ? [resolvedSelectedJobContext, ...jobs.filter(j => j.id !== resolvedSelectedJobContext.id)] : jobs}
                   componentsList={componentsList}
                   onUpdateJob={handleUpdateJob}
                   currentUser={userProfile}
-                  initialJob={selectedJobContext}
+                  initialJob={resolvedSelectedJobContext}
                 />
               )}
 
               {activeTab === 'jobcard' && (
                 <JobCardView 
-                  jobs={selectedJobContext ? [selectedJobContext, ...jobs.filter(j => j.id !== selectedJobContext.id)] : jobs}
+                  jobs={resolvedSelectedJobContext ? [resolvedSelectedJobContext, ...jobs.filter(j => j.id !== resolvedSelectedJobContext.id)] : jobs}
                   onUpdateJob={handleUpdateJob}
                   currentUser={userProfile}
                   jobCardFormat={jobCardFormat}
-                  initialJob={selectedJobContext}
+                  initialJob={resolvedSelectedJobContext}
                 />
               )}
 
               {(activeTab === 'enquiries' || activeTab === 'closing') && (
                 <JobEnquiriesView 
-                  jobs={selectedJobContext ? [selectedJobContext, ...jobs.filter(j => j.id !== selectedJobContext.id)] : jobs}
+                  jobs={resolvedSelectedJobContext ? [resolvedSelectedJobContext, ...jobs.filter(j => j.id !== resolvedSelectedJobContext.id)] : jobs}
                   customColumns={customColumns}
                   componentsList={componentsList}
                   onUpdateJob={handleUpdateJob}

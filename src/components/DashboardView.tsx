@@ -28,13 +28,19 @@ import {
   Printer,
   Mail,
   BookOpen,
-  Image as ImageIcon
+  Image as ImageIcon,
+  CheckSquare,
+  Square,
+  RefreshCw,
+  Edit2
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import StoresDashboardView from './StoresDashboardView';
 import WorksheetDashboardView from './WorksheetDashboardView';
 import PreQuoteDocumentModal, { PreQuoteGroup } from './PreQuoteDocumentModal';
+import EditPreQuoteModal from './EditPreQuoteModal';
 import ReceivedJobDetailModal from './ReceivedJobDetailModal';
+import { computePreQuoteGroupTotalCost, computeJobPreQuoteCost } from '../utils/preQuoteHelpers';
 
 interface DashboardViewProps {
   jobs: Job[];
@@ -63,16 +69,9 @@ export default function DashboardView({
 }: DashboardViewProps) {
   // Detail & Photos Modal State for received/dashboard jobs
   const [selectedJobForDetails, setSelectedJobForDetails] = useState<Job | null>(null);
-
-  // Keep selectedJobForDetails in sync if jobs update in background
-  useEffect(() => {
-    if (selectedJobForDetails) {
-      const freshJob = jobs.find(j => j.id === selectedJobForDetails.id);
-      if (freshJob) {
-        setSelectedJobForDetails(freshJob);
-      }
-    }
-  }, [jobs]);
+  const activeSelectedJobForDetails = selectedJobForDetails
+    ? (jobs.find(j => j.id === selectedJobForDetails.id) || selectedJobForDetails)
+    : null;
 
   // Check permission access for each dashboard mode on the slider
   const canAccessIncoming = Boolean(!currentUser || currentUser.permissions?.isAdmin || currentUser.permissions?.canReceive);
@@ -144,9 +143,43 @@ export default function DashboardView({
     Boolean(job.preQuoteDetails?.steps && job.preQuoteDetails.steps.length > 0)
   );
 
-  // Modal State for PreQuote Document
+  // Modal State for PreQuote Document & Editor
   const [selectedPreQuoteGroupForDoc, setSelectedPreQuoteGroupForDoc] = useState<PreQuoteGroup | null>(null);
+  const [selectedPreQuoteGroupForEdit, setSelectedPreQuoteGroupForEdit] = useState<PreQuoteGroup | null>(null);
   const [docModalInitialMode, setDocModalInitialMode] = useState<'view' | 'print' | 'email'>('view');
+
+  // State for toggling external quote tick in PreQuote Dashboard
+  const [togglingPreQuoteId, setTogglingPreQuoteId] = useState<string | null>(null);
+
+  const handleTogglePreQuoteExternalTick = async (group: PreQuoteGroup) => {
+    if (!onUpdateJob) return;
+    const nextTicked = !group.externalQuoteCreated;
+    const todayStr = new Date().toISOString().split('T')[0];
+    const actorName = currentUser?.displayName || currentUser?.email || 'Estimator';
+    setTogglingPreQuoteId(group.preQuoteId);
+    try {
+      await Promise.all(
+        group.jobs.map(job => {
+          const updatedJob: Job = {
+            ...job,
+            preQuoteDetails: {
+              ...(job.preQuoteDetails || {}),
+              preQuoteId: job.preQuoteDetails?.preQuoteId || group.preQuoteId,
+              externalQuoteCreated: nextTicked,
+              externalQuoteCreatedAt: nextTicked ? todayStr : undefined,
+              externalQuoteCreatedBy: nextTicked ? actorName : undefined
+            },
+            updatedAt: new Date().toISOString()
+          };
+          return onUpdateJob(updatedJob);
+        })
+      );
+    } catch (err) {
+      console.error('Error toggling external quote status:', err);
+    } finally {
+      setTogglingPreQuoteId(null);
+    }
+  };
 
   // Group PreQuoted jobs by PreQuote ID so multiple jobs on 1 prequote form a single line
   const preQuoteGroups: PreQuoteGroup[] = useMemo(() => {
@@ -163,11 +196,14 @@ export default function DashboardView({
     map.forEach((groupedJobs, pqId) => {
       const customerName = groupedJobs[0]?.customerName || 'Unknown Customer';
       const deliveryNotes = Array.from(new Set(groupedJobs.map(j => j.deliveryNoteNumber).filter(Boolean)));
-      const totalCost = groupedJobs.reduce((sum, j) => sum + (j.preQuoteDetails?.totalCost || 0), 0);
+      const totalCost = computePreQuoteGroupTotalCost(groupedJobs);
       const quotedBy = groupedJobs.find(j => j.preQuoteDetails?.quotedBy)?.preQuoteDetails?.quotedBy || 'Estimator';
       const quotedAt = groupedJobs.find(j => j.preQuoteDetails?.quotedAt)?.preQuoteDetails?.quotedAt || groupedJobs[0]?.dateReceived || '';
       const hasJobCard = groupedJobs.some(j => Boolean(j.jobCardDetails?.jobCardNumber));
       const jobCardNumbers = Array.from(new Set(groupedJobs.map(j => j.jobCardDetails?.jobCardNumber).filter(Boolean))) as string[];
+      const externalQuoteCreated = groupedJobs.some(j => Boolean(j.preQuoteDetails?.externalQuoteCreated));
+      const externalQuoteCreatedAt = groupedJobs.find(j => j.preQuoteDetails?.externalQuoteCreatedAt)?.preQuoteDetails?.externalQuoteCreatedAt;
+      const externalQuoteCreatedBy = groupedJobs.find(j => j.preQuoteDetails?.externalQuoteCreatedBy)?.preQuoteDetails?.externalQuoteCreatedBy;
 
       groups.push({
         preQuoteId: pqId,
@@ -178,7 +214,10 @@ export default function DashboardView({
         quotedBy,
         quotedAt,
         hasJobCard,
-        jobCardNumbers
+        jobCardNumbers,
+        externalQuoteCreated,
+        externalQuoteCreatedAt,
+        externalQuoteCreatedBy
       });
     });
 
@@ -197,7 +236,7 @@ export default function DashboardView({
   // View 2 Jobs Dashboard Metrics
   const activeJobCards = jobCardJobs.filter(j => j.status !== 'Closed');
   const activeJobCardsCount = activeJobCards.length;
-  const totalQuotedValue = activeJobCards.reduce((sum, j) => sum + (j.preQuoteDetails?.totalCost || 0), 0);
+  const totalQuotedValue = activeJobCards.reduce((sum, j) => sum + computeJobPreQuoteCost(j, jobs), 0);
   const assignedTechCount = activeJobCards.filter(j => Boolean(j.jobCardDetails?.assignedTechnician)).length;
   const closedJobCardsCount = jobCardJobs.filter(j => j.status === 'Closed').length;
 
@@ -720,6 +759,7 @@ export default function DashboardView({
                         <th className="p-4">Pre-Quote Total</th>
                         <th className="p-4">Quoted By & Date</th>
                         <th className="p-4">Stage Status</th>
+                        <th className="p-4">Quote Made</th>
                         <th className="p-4 text-center pr-6">PreQuote Actions</th>
                       </>
                     )}
@@ -752,7 +792,7 @@ export default function DashboardView({
 
                         {/* Component Breakdown */}
                         <td className="p-4">
-                          <div className="space-y-1">
+                          <div className="max-h-20 overflow-y-auto pr-1 space-y-1">
                             {group.jobs.map((j, i) => (
                               <div key={j.id || i} className="text-xs text-slate-700 font-medium flex items-center gap-1.5 flex-wrap">
                                 <span className="font-bold text-slate-900">{j.componentType}</span>
@@ -793,9 +833,47 @@ export default function DashboardView({
                           )}
                         </td>
 
-                        {/* Action Buttons: View, Print */}
+                        {/* Quote Made (External Software) Tick */}
+                        <td className="p-4">
+                          <button
+                            type="button"
+                            role="checkbox"
+                            aria-checked={Boolean(group.externalQuoteCreated)}
+                            disabled={!onUpdateJob || togglingPreQuoteId === group.preQuoteId}
+                            onClick={() => handleTogglePreQuoteExternalTick(group)}
+                            title={group.externalQuoteCreated ? 'Quote made in external software (click to untick)' : 'Tick if quote has been made on other software'}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold transition-all cursor-pointer disabled:opacity-60 ${
+                              group.externalQuoteCreated
+                                ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700'
+                                : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-300'
+                            }`}
+                          >
+                            {togglingPreQuoteId === group.preQuoteId ? (
+                              <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+                            ) : group.externalQuoteCreated ? (
+                              <CheckSquare className="w-3.5 h-3.5 shrink-0" />
+                            ) : (
+                              <Square className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            )}
+                            <span>{group.externalQuoteCreated ? 'Quote Made' : 'Tick Quote'}</span>
+                          </button>
+                        </td>
+
+                        {/* Action Buttons: Edit, View, Print */}
                         <td className="p-4 text-right pr-6">
                           <div className="flex items-center justify-end gap-1.5">
+                            {onUpdateJob && (
+                              <button
+                                type="button"
+                                onClick={() => setSelectedPreQuoteGroupForEdit(group)}
+                                className="inline-flex items-center gap-1 font-bold text-amber-800 hover:text-amber-950 bg-amber-50 hover:bg-amber-100 px-2.5 py-1.5 rounded-xl border border-amber-200 transition-all cursor-pointer shadow-2xs text-[11px]"
+                                title="Edit PreQuote Pricing & Steps"
+                              >
+                                <Edit2 className="w-3.5 h-3.5 text-amber-700" />
+                                <span>Edit</span>
+                              </button>
+                            )}
+
                             <button
                               type="button"
                               onClick={() => {
@@ -959,7 +1037,7 @@ export default function DashboardView({
                         const orderNum = job.jobCardDetails?.orderNumber;
                         const yourRef = job.jobCardDetails?.yourRef;
                         const tech = job.jobCardDetails?.assignedTechnician || 'Unassigned';
-                        const cost = job.preQuoteDetails?.totalCost || 0;
+                        const cost = computeJobPreQuoteCost(job, jobs);
 
                         const isClosed = job.status === 'Closed';
                         const hasPhotos = Boolean(job.files && job.files.length > 0);
@@ -1188,11 +1266,23 @@ export default function DashboardView({
         />
       )}
 
+      {/* Edit PreQuote Modal */}
+      {selectedPreQuoteGroupForEdit && onUpdateJob && (
+        <EditPreQuoteModal
+          group={selectedPreQuoteGroupForEdit}
+          allJobs={jobs}
+          componentsList={componentsList}
+          currentUser={currentUser}
+          onUpdateJob={onUpdateJob}
+          onClose={() => setSelectedPreQuoteGroupForEdit(null)}
+        />
+      )}
+
       {/* Received/Overview Job Quick Details & Pictures Popup Modal */}
-      {selectedJobForDetails && (
+      {activeSelectedJobForDetails && (
         <ReceivedJobDetailModal
-          isOpen={Boolean(selectedJobForDetails)}
-          job={selectedJobForDetails}
+          isOpen={Boolean(activeSelectedJobForDetails)}
+          job={activeSelectedJobForDetails}
           onClose={() => setSelectedJobForDetails(null)}
           onSaveJob={async (updatedJob) => {
             if (onUpdateJob) {

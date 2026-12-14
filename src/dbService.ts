@@ -753,10 +753,15 @@ export async function getJobs(): Promise<Job[]> {
 
 export async function saveJob(job: Job): Promise<void> {
   const sanitizedJob = await sanitizeJobForFirestoreAsync(job);
-  await setDoc(doc(db, 'jobs', sanitizedJob.id), cleanForFirestore({
-    ...sanitizedJob,
-    updatedAt: new Date().toISOString()
-  }));
+  try {
+    await setDoc(doc(db, 'jobs', sanitizedJob.id), cleanForFirestore({
+      ...sanitizedJob,
+      updatedAt: new Date().toISOString()
+    }));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `jobs/${sanitizedJob.id}`);
+    throw error;
+  }
 }
 
 export async function deleteJob(id: string): Promise<void> {

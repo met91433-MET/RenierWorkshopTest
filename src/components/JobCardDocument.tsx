@@ -1,5 +1,6 @@
 import React from 'react';
 import { Job, JobCardFormatConfig, DEFAULT_JOB_CARD_FORMAT } from '../types';
+import { filterStepsForJob, stripJobPrefixFromStepName } from '../utils/preQuoteHelpers';
 
 interface JobCardDocumentProps {
   job?: Partial<Job>;
@@ -322,14 +323,12 @@ export default function JobCardDocument({
             {/* Procedures / Steps list */}
             <div className="space-y-2 text-[15px] text-slate-900">
               {(() => {
-                const prefix = `${jobData.id} - `;
-                const steps = jobData.preQuoteDetails?.steps?.filter(s => s.stepName.startsWith(prefix)) || [];
-                const displaySteps = steps.length > 0 ? steps : (jobData.preQuoteDetails?.steps || []);
+                const displaySteps = filterStepsForJob(jobData.preQuoteDetails?.steps, jobData.id || '');
                 
                 return (
                   <div className="space-y-2">
                     {displaySteps.map((step, idx) => {
-                      const cleanName = step.stepName.startsWith(prefix) ? step.stepName.substring(prefix.length) : step.stepName;
+                      const cleanName = stripJobPrefixFromStepName(step.stepName, jobData.id);
                       const q = step.quantity || 1;
                       return (
                         <div key={idx} className="flex items-start gap-2 leading-snug">

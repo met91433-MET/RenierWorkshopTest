@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { Job } from '../types';
 import { openInNewWindow, triggerNativePrint } from '../utils/printDoc';
+import { filterStepsForJob, computeJobPreQuoteCost, stripJobPrefixFromStepName } from '../utils/preQuoteHelpers';
 
 export interface PreQuoteGroup {
   preQuoteId: string;
@@ -17,6 +18,9 @@ export interface PreQuoteGroup {
   quotedAt: string;
   hasJobCard: boolean;
   jobCardNumbers: string[];
+  externalQuoteCreated?: boolean;
+  externalQuoteCreatedAt?: string;
+  externalQuoteCreatedBy?: string;
 }
 
 interface PreQuoteDocumentModalProps {
@@ -268,21 +272,17 @@ export default function PreQuoteDocumentModal({
                     </thead>
                     <tbody className="divide-y divide-slate-300">
                       {group.jobs.map((job, jobIdx) => {
-                        const allSteps = job.preQuoteDetails?.steps || [];
                         const jobPrefix = `${job.id} - `;
-                        let componentSteps = allSteps.filter(s => s.stepName.startsWith(jobPrefix));
-                        
-                        // Fallback if steps were saved without prefix tagging
-                        if (componentSteps.length === 0 && (group.jobs.length === 1 || !allSteps.some(s => group.jobs.some(o => s.stepName.startsWith(`${o.id} - `))))) {
-                          componentSteps = allSteps;
-                        }
+                        const componentSteps = filterStepsForJob(job.preQuoteDetails?.steps, job.id, group.jobs);
 
-                        const cleanName = (name: string) => name.startsWith(jobPrefix) ? name.substring(jobPrefix.length) : name;
+                        const cleanName = (name: string) => stripJobPrefixFromStepName(name, job.id);
                         const partDesc = job.partDescription || job.partNumber || (job.modelName ? `${job.modelName} ${job.componentType}` : job.componentType);
                         
-                        const compTotalExclVat = componentSteps.reduce((sum, s) => sum + (s.price * (s.quantity || 1)), 0) || (job.preQuoteDetails?.totalCost || 0);
+                        const compTotalExclVat = computeJobPreQuoteCost(job, group.jobs);
                         const compTotalInclVat = compTotalExclVat * 1.15;
-                        const compTotalQty = componentSteps.reduce((sum, s) => sum + (s.quantity || 1), 0) || (job.qty || 1);
+                        const compTotalQty = componentSteps.length > 0
+                          ? componentSteps.reduce((sum, s) => sum + (s.quantity || 1), 0)
+                          : (compTotalExclVat > 0 ? (job.qty || 1) : 0);
 
                         return (
                           <React.Fragment key={job.id || jobIdx}>
@@ -335,14 +335,14 @@ export default function PreQuoteDocumentModal({
                                 <td className="p-1.5 border-r border-slate-900"></td>
                                 <td className="p-1.5 border-r border-slate-900"></td>
                                 <td className="p-1.5 border-r border-slate-900 italic text-slate-500 text-[10px]">
-                                  Standard repair & reconditioning procedure
+                                  {compTotalExclVat > 0 ? 'Standard repair & reconditioning procedure' : 'No repair steps assigned to this component'}
                                 </td>
-                                <td className="p-1.5 text-center font-bold text-slate-900 border-r border-slate-900">1</td>
+                                <td className="p-1.5 text-center font-bold text-slate-900 border-r border-slate-900">{compTotalQty}</td>
                                 <td className="p-1.5 text-right font-mono text-slate-900 border-r border-slate-900">
-                                  {formatCurrency(job.preQuoteDetails?.totalCost || 0)}
+                                  {formatCurrency(compTotalExclVat)}
                                 </td>
                                 <td className="p-1.5 text-right font-mono font-bold text-slate-900 bg-emerald-50/50">
-                                  {formatCurrency((job.preQuoteDetails?.totalCost || 0) * 1.15)}
+                                  {formatCurrency(compTotalInclVat)}
                                 </td>
                               </tr>
                             )}

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { 
   Job, 
   JobFile, 
@@ -21,20 +21,20 @@ import {
   Trash2, 
   Download, 
   ZoomIn, 
-  Eye, 
   CheckCircle2, 
   Calendar, 
-  User, 
   Tag, 
   Building2, 
   Hash, 
   ArrowRight, 
   RefreshCw, 
-  Clock, 
-  AlertCircle, 
-  Plus, 
-  ChevronRight,
-  Maximize2
+  AlertCircle,
+  Search,
+  ChevronDown,
+  Check,
+  Edit3,
+  RotateCcw,
+  Wrench
 } from 'lucide-react';
 
 interface ReceivedJobDetailModalProps {
@@ -67,9 +67,16 @@ export default function ReceivedJobDetailModal({
   const [customerName, setCustomerName] = useState('');
   const [customerId, setCustomerId] = useState('');
   const [customerCode, setCustomerCode] = useState('');
+  const [isCustomerDropdownOpen, setIsCustomerDropdownOpen] = useState(false);
+  const [isFilteringCustomers, setIsFilteringCustomers] = useState(false);
+  const [highlightedCustomerIdx, setHighlightedCustomerIdx] = useState(0);
+  const customerDropdownRef = useRef<HTMLDivElement | null>(null);
+  const customerInputRef = useRef<HTMLInputElement | null>(null);
+
   const [deliveryNoteNumber, setDeliveryNoteNumber] = useState('');
   const [componentType, setComponentType] = useState('');
   const [modelName, setModelName] = useState('');
+  const [isManualComponentMode, setIsManualComponentMode] = useState(false);
   const [serialNumber, setSerialNumber] = useState('');
   const [partNumber, setPartNumber] = useState('');
   const [partDescription, setPartDescription] = useState('');
@@ -77,7 +84,6 @@ export default function ReceivedJobDetailModal({
   const [dueDate, setDueDate] = useState('');
   const [workshopArea, setWorkshopArea] = useState('');
   const [orderNumber, setOrderNumber] = useState('');
-  const [purchaseOrderNumber, setPurchaseOrderNumber] = useState('');
   const [yourRef, setYourRef] = useState('');
   const [customerJobNumber, setCustomerJobNumber] = useState('');
   const [status, setStatus] = useState<Job['status']>('Received');
@@ -101,61 +107,119 @@ export default function ReceivedJobDetailModal({
   // Saving state
   const [isSaving, setIsSaving] = useState(false);
   const [saveSuccessMessage, setSaveSuccessMessage] = useState<string | null>(null);
+  const [saveErrorMessage, setSaveErrorMessage] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const initializedJobIdRef = useRef<string | null>(null);
 
-  // Sync form state when job changes or modal opens
-  useEffect(() => {
-    if (job && isOpen) {
-      setCustomerName(job.customerName || '');
-      setCustomerId(job.customerId || '');
-      setCustomerCode(job.customerCode || job.customerBranch || '');
-      setDeliveryNoteNumber(job.deliveryNoteNumber || '');
-      setComponentType(job.componentType || '');
-      setModelName(job.modelName || '');
-      setSerialNumber(job.serialNumber || '');
-      setPartNumber(job.partNumber || '');
-      setPartDescription(job.partDescription || '');
-      
-      const createdDate = job.dateReceived || job.createdAt?.split('T')[0] || new Date().toISOString().split('T')[0];
-      setDateReceived(createdDate);
-      setDueDate(job.jobCardDetails?.dueDate || createdDate);
+  // Alphabetically sorted customers & filtered view
+  const sortedCustomers = useMemo(() => {
+    return [...customers].sort((a, b) =>
+      (a.name || '').localeCompare(b.name || '', undefined, { sensitivity: 'base' })
+    );
+  }, [customers]);
 
-      // Uncaptured details are kept empty rather than placeholder codes
-      const rawWorkshopArea = job.jobCardDetails?.workshopArea || '';
-      setWorkshopArea(rawWorkshopArea === '9B' ? '' : rawWorkshopArea);
-
-      const rawOrder = job.jobCardDetails?.orderNumber || job.customerOrderNo || '';
-      setOrderNumber(['NONE', 'PENDING', 'NA', 'N/A'].includes(rawOrder.trim().toUpperCase()) ? '' : rawOrder);
-
-      const rawPO = job.purchaseOrderNumber || job.customerOrderNo || '';
-      setPurchaseOrderNumber(['NONE', 'PENDING', 'NA', 'N/A'].includes(rawPO.trim().toUpperCase()) ? '' : rawPO);
-
-      const rawYourRef = job.jobCardDetails?.yourRef || '';
-      setYourRef(['NONE', 'PENDING', 'NA', 'N/A'].includes(rawYourRef.trim().toUpperCase()) ? '' : rawYourRef);
-
-      const rawCustomerJobNumber = job.jobCardDetails?.customerJobNumber || job.customerJobNo || '';
-      setCustomerJobNumber(['NONE', 'PENDING', 'NA', 'N/A'].includes(rawCustomerJobNumber.trim().toUpperCase()) ? '' : rawCustomerJobNumber);
-
-      setStatus(job.status || 'Received');
-      setAssignedTechnician(job.jobCardDetails?.assignedTechnician || '');
-      setCustomerInstructions(job.inspectionDetails?.customerInstructions || job.jobCardDetails?.instructions || '');
-      setInspectorName(job.inspectionDetails?.inspectorName || currentUser?.displayName || '');
-      setInspectedAt(job.inspectionDetails?.inspectedAt || '');
-      setInspectorNotes(job.inspectionDetails?.inspectorNotes || '');
-      setFindings(job.inspectionDetails?.findings || '');
-      setCustomFields(job.customFields || {});
-      setFiles(job.files || []);
-      setActiveTab('details');
-      setSaveSuccessMessage(null);
+  const filteredCustomers = useMemo(() => {
+    if (!isFilteringCustomers || !customerName.trim()) {
+      return sortedCustomers;
     }
-  }, [job, isOpen, currentUser]);
+    const q = customerName.trim().toLowerCase();
+    return sortedCustomers.filter(c => {
+      const nameMatch = (c.name || '').toLowerCase().includes(q);
+      const codeMatch = (c.code || '').toLowerCase().includes(q);
+      return nameMatch || codeMatch;
+    });
+  }, [sortedCustomers, isFilteringCustomers, customerName]);
+
+  // Close customer dropdown when clicking outside
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (customerDropdownRef.current && !customerDropdownRef.current.contains(e.target as Node)) {
+        setIsCustomerDropdownOpen(false);
+        setIsFilteringCustomers(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  // Sync form state ONLY when opening modal or switching to a different job ID
+  // (Prevents background Firestore onSnapshot updates from discarding user's unsaved edits)
+  useEffect(() => {
+    if (!isOpen || !job) {
+      initializedJobIdRef.current = null;
+      setIsCustomerDropdownOpen(false);
+      setIsFilteringCustomers(false);
+      return;
+    }
+
+    if (initializedJobIdRef.current === job.id) {
+      return;
+    }
+
+    initializedJobIdRef.current = job.id;
+    setCustomerName(job.customerName || '');
+    setCustomerId(job.customerId || '');
+    setCustomerCode(job.customerCode || job.customerBranch || '');
+    setDeliveryNoteNumber(job.deliveryNoteNumber || '');
+
+    const rawCompType = job.componentType || '';
+    const rawModel = job.modelName || '';
+    const matchedComp = componentsList.find(
+      c => c.id === rawCompType || (c.name || '').toLowerCase() === rawCompType.trim().toLowerCase()
+    );
+    const modelInCatalog = Boolean(matchedComp && (!rawModel || matchedComp.models.includes(rawModel)));
+    const shouldStartManual = Boolean(job.isManualComponent || !matchedComp || !modelInCatalog || componentsList.length === 0);
+
+    setComponentType(!shouldStartManual && matchedComp ? (matchedComp.id || matchedComp.name) : rawCompType);
+    setModelName(rawModel);
+    setIsManualComponentMode(shouldStartManual);
+
+    setSerialNumber(job.serialNumber || '');
+    setPartNumber(job.partNumber || '');
+    setPartDescription(job.partDescription || '');
+    
+    const createdDate = job.dateReceived || job.createdAt?.split('T')[0] || new Date().toISOString().split('T')[0];
+    setDateReceived(createdDate);
+    setDueDate(job.jobCardDetails?.dueDate || createdDate);
+
+    // Uncaptured details are kept empty rather than placeholder codes
+    const rawWorkshopArea = job.jobCardDetails?.workshopArea || '';
+    setWorkshopArea(rawWorkshopArea === '9B' ? '' : rawWorkshopArea);
+
+    const rawOrder = job.jobCardDetails?.orderNumber || job.purchaseOrderNumber || job.customerOrderNo || '';
+    setOrderNumber(['NONE', 'PENDING', 'NA', 'N/A'].includes(rawOrder.trim().toUpperCase()) ? '' : rawOrder);
+
+    const rawYourRef = job.jobCardDetails?.yourRef || '';
+    setYourRef(['NONE', 'PENDING', 'NA', 'N/A'].includes(rawYourRef.trim().toUpperCase()) ? '' : rawYourRef);
+
+    const rawCustomerJobNumber = job.jobCardDetails?.customerJobNumber || job.customerJobNo || '';
+    setCustomerJobNumber(['NONE', 'PENDING', 'NA', 'N/A'].includes(rawCustomerJobNumber.trim().toUpperCase()) ? '' : rawCustomerJobNumber);
+
+    setStatus(job.status || 'Received');
+    setAssignedTechnician(job.jobCardDetails?.assignedTechnician || '');
+    setCustomerInstructions(job.inspectionDetails?.customerInstructions || job.jobCardDetails?.instructions || '');
+    setInspectorName(job.inspectionDetails?.inspectorName || currentUser?.displayName || '');
+    setInspectedAt(job.inspectionDetails?.inspectedAt || '');
+    setInspectorNotes(job.inspectionDetails?.inspectorNotes || '');
+    setFindings(job.inspectionDetails?.findings || '');
+    setCustomFields(job.customFields || {});
+    setFiles(job.files || []);
+    setActiveTab('details');
+    setSaveSuccessMessage(null);
+    setSaveErrorMessage(null);
+    setIsCustomerDropdownOpen(false);
+    setIsFilteringCustomers(false);
+  }, [job, isOpen, currentUser, componentsList]);
 
   // Handle ESC key to close modal
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && isOpen) {
-        if (lightboxPhoto) {
+        if (isCustomerDropdownOpen) {
+          setIsCustomerDropdownOpen(false);
+          setIsFilteringCustomers(false);
+        } else if (lightboxPhoto) {
           setLightboxPhoto(null);
         } else if (!isCameraOpen) {
           onClose();
@@ -164,26 +228,25 @@ export default function ReceivedJobDetailModal({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, lightboxPhoto, isCameraOpen, onClose]);
+  }, [isOpen, isCustomerDropdownOpen, lightboxPhoto, isCameraOpen, onClose]);
 
   if (!isOpen || !job) return null;
 
   // Selected component matrix models helper
   const selectedComponentMatrix = componentsList.find(
-    c => c.id === componentType || c.name === componentType
+    c => c.id === componentType || (c.name || '').toLowerCase() === componentType.trim().toLowerCase()
   );
   const availableModels = selectedComponentMatrix?.models || [];
 
-  // When customer is selected from dropdown
-  const handleSelectCustomer = (cName: string) => {
-    setCustomerName(cName);
-    const matched = customers.find(c => c.name === cName);
-    if (matched) {
-      setCustomerId(matched.id);
-      if (matched.code) {
-        setCustomerCode(matched.code);
-      }
-    }
+  // When customer is selected from searchable dropdown
+  const handleSelectCustomerOption = (customer: Customer) => {
+    setCustomerName(customer.name || '');
+    setCustomerId(customer.id);
+    setCustomerCode(customer.code || '');
+    setIsCustomerDropdownOpen(false);
+    setIsFilteringCustomers(false);
+    setHighlightedCustomerIdx(0);
+    setSaveErrorMessage(null);
   };
 
   // Upload pictures from file input or drag-drop
@@ -226,42 +289,91 @@ export default function ReceivedJobDetailModal({
   // Handle Save
   const handleSave = async () => {
     if (!job) return;
-    setIsSaving(true);
+    setSaveErrorMessage(null);
     setSaveSuccessMessage(null);
 
+    const trimmedCustomerName = customerName.trim();
+    const trimmedDeliveryNote = deliveryNoteNumber.trim();
+    const trimmedComponentType = componentType.trim();
+    const trimmedModelName = modelName.trim();
+
+    if (!trimmedCustomerName) {
+      setSaveErrorMessage('Customer Name is required.');
+      setActiveTab('details');
+      return;
+    }
+    if (!trimmedDeliveryNote) {
+      setSaveErrorMessage('Delivery Note / RFQ # is required.');
+      setActiveTab('details');
+      return;
+    }
+    if (!trimmedComponentType) {
+      setSaveErrorMessage('Component Type is required.');
+      setActiveTab('details');
+      return;
+    }
+    if (!trimmedModelName) {
+      setSaveErrorMessage('Model Name / Spec is required.');
+      setActiveTab('details');
+      return;
+    }
+
+    setIsSaving(true);
+
     try {
+      const matchedCustomer = customers.find(
+        c => (customerId && c.id === customerId) || (c.name || '').trim().toLowerCase() === trimmedCustomerName.toLowerCase()
+      );
+      const resolvedCustomerId = matchedCustomer
+        ? matchedCustomer.id
+        : (trimmedCustomerName.toLowerCase() === (job.customerName || '').trim().toLowerCase() ? (customerId || job.customerId || '') : '');
+
+      const matchedMatrix = componentsList.find(
+        c => c.id === trimmedComponentType || (c.name || '').trim().toLowerCase() === trimmedComponentType.toLowerCase()
+      );
+      const isManual = Boolean(
+        isManualComponentMode || !matchedMatrix || !matchedMatrix.models.includes(trimmedModelName)
+      );
+
+      const trimmedOrder = orderNumber.trim();
+      const trimmedInstructions = customerInstructions.trim();
+      const resolvedInspectedAt =
+        inspectedAt.trim() ||
+        (job.status !== 'Inspected' && status === 'Inspected' ? new Date().toISOString().split('T')[0] : undefined);
+
       const updatedJob: Job = {
         ...job,
-        customerName: customerName.trim(),
-        customerId: customerId || job.customerId,
+        customerName: trimmedCustomerName,
+        customerId: resolvedCustomerId,
         customerCode: customerCode.trim() || undefined,
         customerBranch: customerCode.trim() || undefined,
-        deliveryNoteNumber: deliveryNoteNumber.trim(),
-        componentType: componentType.trim(),
-        modelName: modelName.trim(),
+        deliveryNoteNumber: trimmedDeliveryNote,
+        componentType: trimmedComponentType,
+        modelName: trimmedModelName,
         serialNumber: serialNumber.trim(),
         partNumber: partNumber.trim() || undefined,
         partDescription: partDescription.trim() || undefined,
-        dateReceived: dateReceived || job.dateReceived,
+        isManualComponent: isManual,
+        dateReceived: dateReceived || job.dateReceived || new Date().toISOString().split('T')[0],
         status: status,
-        customerOrderNo: orderNumber.trim() || undefined,
-        purchaseOrderNumber: (purchaseOrderNumber || orderNumber).trim() || undefined,
+        customerOrderNo: trimmedOrder || undefined,
+        purchaseOrderNumber: trimmedOrder || undefined,
         customerJobNo: customerJobNumber.trim() || undefined,
         jobCardDetails: {
           ...(job.jobCardDetails || {}),
-          orderNumber: orderNumber.trim() || undefined,
+          orderNumber: trimmedOrder || undefined,
           yourRef: yourRef.trim() || undefined,
           customerJobNumber: customerJobNumber.trim() || undefined,
           dueDate: dueDate || undefined,
           workshopArea: workshopArea.trim() || undefined,
           assignedTechnician: assignedTechnician.trim() || undefined,
-          instructions: customerInstructions.trim() || job.jobCardDetails?.instructions,
+          instructions: trimmedInstructions || undefined,
         },
         inspectionDetails: {
           ...(job.inspectionDetails || {}),
           inspectorName: inspectorName.trim() || undefined,
-          inspectedAt: inspectedAt || (status === 'Inspected' ? new Date().toISOString().split('T')[0] : job.inspectionDetails?.inspectedAt),
-          customerInstructions: customerInstructions.trim() || undefined,
+          inspectedAt: resolvedInspectedAt,
+          customerInstructions: trimmedInstructions || undefined,
           inspectorNotes: inspectorNotes.trim() || undefined,
           findings: findings.trim() || undefined,
         },
@@ -274,13 +386,14 @@ export default function ReceivedJobDetailModal({
       };
 
       await onSaveJob(updatedJob);
-      setSaveSuccessMessage('Job details and pictures saved successfully!');
+      initializedJobIdRef.current = updatedJob.id;
+      setSaveSuccessMessage('Changes saved!');
       setTimeout(() => {
         setSaveSuccessMessage(null);
-      }, 3000);
+      }, 3500);
     } catch (error) {
       console.error("Error saving job details:", error);
-      alert("Failed to save changes. Please try again.");
+      setSaveErrorMessage("Failed to save changes to database. Please check your connection and try again.");
     } finally {
       setIsSaving(false);
     }
@@ -441,24 +554,150 @@ export default function ReceivedJobDetailModal({
                   Customer & Delivery Details
                 </h3>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                  {/* Customer Selection */}
-                  <div className="space-y-1">
+                  {/* Customer Searchable Alphabetical Dropdown */}
+                  <div ref={customerDropdownRef} className="space-y-1 relative">
                     <label className="text-[11px] font-bold text-slate-600">Customer Name</label>
-                    <input
-                      type="text"
-                      list="customer-suggestions"
-                      value={customerName}
-                      onChange={(e) => handleSelectCustomer(e.target.value)}
-                      placeholder="e.g. Barloworld, Anglo American..."
-                      className="w-full px-3 py-2 text-xs font-medium bg-white border border-slate-200 rounded-lg focus:outline-hidden focus:border-amber-500"
-                    />
-                    <datalist id="customer-suggestions">
-                      {[...customers]
-                        .sort((a, b) => (a.name || '').localeCompare(b.name || '', undefined, { sensitivity: 'base' }))
-                        .map(c => (
-                          <option key={c.id} value={c.name} />
-                        ))}
-                    </datalist>
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        ref={customerInputRef}
+                        type="text"
+                        value={customerName}
+                        onFocus={() => {
+                          setIsCustomerDropdownOpen(true);
+                          setIsFilteringCustomers(false);
+                          setHighlightedCustomerIdx(0);
+                        }}
+                        onClick={() => {
+                          setIsCustomerDropdownOpen(true);
+                          setIsFilteringCustomers(false);
+                        }}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setCustomerName(val);
+                          setIsFilteringCustomers(true);
+                          setIsCustomerDropdownOpen(true);
+                          setHighlightedCustomerIdx(0);
+                          setSaveErrorMessage(null);
+                          const exactMatch = sortedCustomers.find(
+                            c => (c.name || '').toLowerCase() === val.trim().toLowerCase()
+                          );
+                          if (exactMatch) {
+                            setCustomerId(exactMatch.id);
+                            setCustomerCode(exactMatch.code || '');
+                          } else {
+                            setCustomerId('');
+                          }
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'ArrowDown') {
+                            e.preventDefault();
+                            setIsCustomerDropdownOpen(true);
+                            setHighlightedCustomerIdx(prev =>
+                              filteredCustomers.length > 0 ? (prev + 1) % filteredCustomers.length : 0
+                            );
+                          } else if (e.key === 'ArrowUp') {
+                            e.preventDefault();
+                            setIsCustomerDropdownOpen(true);
+                            setHighlightedCustomerIdx(prev =>
+                              filteredCustomers.length > 0
+                                ? (prev - 1 + filteredCustomers.length) % filteredCustomers.length
+                                : 0
+                            );
+                          } else if (e.key === 'Enter' && isCustomerDropdownOpen && filteredCustomers[highlightedCustomerIdx]) {
+                            e.preventDefault();
+                            handleSelectCustomerOption(filteredCustomers[highlightedCustomerIdx]);
+                          } else if (e.key === 'Escape') {
+                            setIsCustomerDropdownOpen(false);
+                            setIsFilteringCustomers(false);
+                          }
+                        }}
+                        placeholder="Type to filter customers..."
+                        autoComplete="off"
+                        className="w-full pl-8 pr-12 py-2 text-xs font-medium bg-white border border-slate-200 rounded-lg focus:outline-hidden focus:border-amber-500"
+                      />
+                      <div className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5">
+                        {customerName && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCustomerName('');
+                              setCustomerId('');
+                              setCustomerCode('');
+                              setIsFilteringCustomers(false);
+                              setIsCustomerDropdownOpen(true);
+                              customerInputRef.current?.focus();
+                            }}
+                            title="Clear customer"
+                            className="p-0.5 text-slate-400 hover:text-slate-600 rounded cursor-pointer"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextOpen = !isCustomerDropdownOpen;
+                            setIsCustomerDropdownOpen(nextOpen);
+                            setIsFilteringCustomers(false);
+                            if (nextOpen) customerInputRef.current?.focus();
+                          }}
+                          title="Toggle customer list"
+                          className="p-0.5 text-slate-400 hover:text-slate-600 rounded cursor-pointer"
+                        >
+                          <ChevronDown className={`w-3.5 h-3.5 transition-transform ${isCustomerDropdownOpen ? 'rotate-180' : ''}`} />
+                        </button>
+                      </div>
+                    </div>
+
+                    {isCustomerDropdownOpen && (
+                      <div className="absolute z-30 mt-1 w-full bg-white border border-slate-200 rounded-lg shadow-xl overflow-hidden">
+                        <div className="px-2.5 py-1 bg-slate-50 border-b border-slate-100 text-[10px] font-semibold text-slate-500 uppercase tracking-wider">
+                          {isFilteringCustomers && customerName.trim()
+                            ? `Matching (${filteredCustomers.length} of ${sortedCustomers.length})`
+                            : `Customers A–Z (${sortedCustomers.length})`}
+                        </div>
+                        <ul className="max-h-48 overflow-y-auto divide-y divide-slate-50 py-0.5">
+                          {filteredCustomers.length === 0 ? (
+                            <li className="px-3 py-2 text-[11px] text-slate-400">
+                              No catalog match for "{customerName}" (saves as typed)
+                            </li>
+                          ) : (
+                            filteredCustomers.map((c, cIdx) => {
+                              const isSelected = c.id === customerId || c.name === customerName;
+                              const isHighlighted = cIdx === highlightedCustomerIdx;
+                              return (
+                                <li
+                                  key={c.id}
+                                  onMouseEnter={() => setHighlightedCustomerIdx(cIdx)}
+                                  onMouseDown={(e) => {
+                                    e.preventDefault();
+                                    handleSelectCustomerOption(c);
+                                  }}
+                                  className={`px-3 py-1.5 text-xs cursor-pointer flex items-center justify-between gap-2 ${
+                                    isSelected
+                                      ? 'bg-amber-50 text-amber-800 font-bold'
+                                      : isHighlighted
+                                        ? 'bg-slate-100 text-slate-900 font-semibold'
+                                        : 'text-slate-700 hover:bg-slate-50'
+                                  }`}
+                                >
+                                  <span className="truncate">{c.name}</span>
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    {c.code && (
+                                      <span className="text-[10px] font-mono bg-slate-100 text-slate-600 px-1 py-0.5 rounded">
+                                        {c.code}
+                                      </span>
+                                    )}
+                                    {isSelected && <Check className="w-3 h-3 text-amber-600" />}
+                                  </div>
+                                </li>
+                              );
+                            })
+                          )}
+                        </ul>
+                      </div>
+                    )}
                   </div>
 
                   {/* Customer Code */}
@@ -489,27 +728,80 @@ export default function ReceivedJobDetailModal({
 
               {/* Component Specifications */}
               <div className="bg-slate-50/70 p-4 rounded-xl border border-slate-200 space-y-4">
-                <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
-                  <Tag className="w-3.5 h-3.5 text-amber-600" />
-                  Component Identification & Matrix
-                </h3>
+                <div className="flex items-center justify-between flex-wrap gap-2">
+                  <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
+                    <Tag className="w-3.5 h-3.5 text-amber-600" />
+                    Component Identification & Matrix
+                    {isManualComponentMode && (
+                      <span className="text-[10px] font-bold text-amber-800 bg-amber-100 border border-amber-200 px-1.5 py-0.5 rounded flex items-center gap-1 normal-case">
+                        <Wrench className="w-2.5 h-2.5 text-amber-600" />
+                        Manual Text Mode
+                      </span>
+                    )}
+                  </h3>
+                  {componentsList.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (isManualComponentMode) {
+                          const matched = componentsList.find(
+                            c => c.id === componentType || (c.name || '').toLowerCase() === componentType.trim().toLowerCase()
+                          );
+                          if (matched) {
+                            setComponentType(matched.id || matched.name);
+                            if (matched.models.length > 0 && !matched.models.includes(modelName)) {
+                              setModelName(matched.models[0]);
+                            }
+                          } else if (componentsList[0]) {
+                            setComponentType(componentsList[0].id || componentsList[0].name);
+                            setModelName(componentsList[0].models[0] || '');
+                          }
+                          setIsManualComponentMode(false);
+                        } else {
+                          setIsManualComponentMode(true);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 cursor-pointer transition-colors"
+                    >
+                      {isManualComponentMode ? (
+                        <>
+                          <RotateCcw className="w-3 h-3 text-slate-500" />
+                          <span>Use Catalog Dropdowns</span>
+                        </>
+                      ) : (
+                        <>
+                          <Edit3 className="w-3 h-3 text-amber-600" />
+                          <span>Enter Manually</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+                </div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   {/* Component Type */}
                   <div className="space-y-1">
                     <label className="text-[11px] font-bold text-slate-600">Component Type</label>
-                    {componentsList.length > 0 ? (
+                    {!isManualComponentMode && componentsList.length > 0 ? (
                       <select
                         value={componentType}
                         onChange={(e) => {
                           const nextType = e.target.value;
                           setComponentType(nextType);
-                          const matched = componentsList.find(c => c.id === nextType || c.name === nextType);
+                          const matched = componentsList.find(
+                            c => c.id === nextType || (c.name || '').toLowerCase() === nextType.trim().toLowerCase()
+                          );
                           if (matched && matched.models.length > 0) {
-                            setModelName(matched.models[0]);
+                            setModelName(prev => matched.models.includes(prev) ? prev : matched.models[0]);
+                          } else {
+                            setModelName('');
                           }
                         }}
                         className="w-full px-3 py-2 text-xs font-bold bg-white border border-slate-200 rounded-lg focus:outline-hidden focus:border-amber-500"
                       >
+                        <option value="">-- Select Component --</option>
+                        {componentType && !componentsList.some(c => (c.id || c.name) === componentType) && (
+                          <option value={componentType}>{componentType} (Custom)</option>
+                        )}
                         {componentsList.map(c => (
                           <option key={c.id} value={c.id || c.name}>{c.name}</option>
                         ))}
@@ -528,15 +820,26 @@ export default function ReceivedJobDetailModal({
                   {/* Model Name */}
                   <div className="space-y-1">
                     <label className="text-[11px] font-bold text-slate-600">Model Name / Spec</label>
-                    {availableModels.length > 0 ? (
+                    {!isManualComponentMode && availableModels.length > 0 ? (
                       <select
                         value={modelName}
-                        onChange={(e) => setModelName(e.target.value)}
+                        onChange={(e) => {
+                          if (e.target.value === '__manual__') {
+                            setIsManualComponentMode(true);
+                          } else {
+                            setModelName(e.target.value);
+                          }
+                        }}
                         className="w-full px-3 py-2 text-xs font-semibold bg-white border border-slate-200 rounded-lg focus:outline-hidden focus:border-amber-500"
                       >
+                        <option value="">-- Select Model --</option>
+                        {modelName && !availableModels.includes(modelName) && (
+                          <option value={modelName}>{modelName} (Custom)</option>
+                        )}
                         {availableModels.map((m, idx) => (
                           <option key={`${m}-${idx}`} value={m}>{m}</option>
                         ))}
+                        <option value="__manual__">+ Type Custom Model...</option>
                       </select>
                     ) : (
                       <input
@@ -1057,14 +1360,26 @@ export default function ReceivedJobDetailModal({
             )}
           </div>
 
-          {/* Action Buttons: Cancel, Save */}
-          <div className="flex items-center gap-2.5 w-full sm:w-auto justify-end">
+          {/* Action Buttons: Cancel, Save + Inline Save Status */}
+          <div className="flex items-center gap-2.5 w-full sm:w-auto justify-end flex-wrap">
+            {saveErrorMessage && (
+              <div className="flex items-center gap-1.5 text-xs text-red-700 bg-red-50 px-3 py-1.5 rounded-lg border border-red-200">
+                <AlertCircle className="w-3.5 h-3.5 text-red-600 shrink-0" />
+                <span className="font-semibold">{saveErrorMessage}</span>
+              </div>
+            )}
+            {saveSuccessMessage && (
+              <div className="flex items-center gap-1.5 text-xs text-emerald-700 bg-emerald-50 px-3 py-1.5 rounded-lg border border-emerald-200">
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                <span className="font-semibold">{saveSuccessMessage}</span>
+              </div>
+            )}
             <button
               type="button"
               onClick={onClose}
               className="px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-200 rounded-xl transition-colors cursor-pointer"
             >
-              Cancel
+              Close
             </button>
 
             <button

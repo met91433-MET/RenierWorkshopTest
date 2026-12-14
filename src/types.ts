@@ -211,6 +211,9 @@ export interface JobPreQuote {
   totalCost?: number;
   quotedAt?: string;
   quotedBy?: string;
+  externalQuoteCreated?: boolean;
+  externalQuoteCreatedAt?: string;
+  externalQuoteCreatedBy?: string;
 }
 
 export function getPreQuoteId(job: Job, allJobs?: Job[]): string {

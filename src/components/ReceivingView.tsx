@@ -1,8 +1,9 @@
-import React, { useState, useRef } from 'react';
-import { Customer, ComponentMatrix, CustomColumn, Job, JobFile, deduplicateJobFiles } from '../types';
+import React, { useState, useRef, useMemo, useEffect } from 'react';
+import { Customer, ComponentMatrix, CustomColumn, Job, JobFile, UserProfile, deduplicateJobFiles } from '../types';
 import { generateNextComponentId } from '../utils/idUtils';
 import { compressFile } from '../utils/imageCompressor';
 import CameraCaptureModal from './CameraCaptureModal';
+import ReceivedJobDetailModal from './ReceivedJobDetailModal';
 import { 
   FileText, 
   Plus, 
@@ -10,13 +11,16 @@ import {
   Upload, 
   CheckCircle, 
   Image as ImageIcon, 
-  HelpCircle,
   FileSpreadsheet,
   Camera,
   Edit3,
   Wrench,
   X,
-  RotateCcw
+  RotateCcw,
+  ChevronDown,
+  Search,
+  Check,
+  AlertCircle
 } from 'lucide-react';
 
 interface ReceivingViewProps {
@@ -24,7 +28,8 @@ interface ReceivingViewProps {
   componentsList: ComponentMatrix[];
   customColumns: CustomColumn[];
   onSaveJobs: (jobs: Job[]) => Promise<void>;
-  currentUser: any;
+  onUpdateJob?: (job: Job) => Promise<void>;
+  currentUser: UserProfile | any;
   existingJobs?: Job[];
 }
 
@@ -41,15 +46,73 @@ export default function ReceivingView({
   componentsList,
   customColumns,
   onSaveJobs,
+  onUpdateJob,
   currentUser,
   existingJobs = [],
 }: ReceivingViewProps) {
   // Main form fields
   const [selectedCustomerId, setSelectedCustomerId] = useState('');
+  const [customerSearchQuery, setCustomerSearchQuery] = useState('');
+  const [isCustomerDropdownOpen, setIsCustomerDropdownOpen] = useState(false);
+  const [isFilteringCustomers, setIsFilteringCustomers] = useState(false);
+  const [highlightedCustomerIdx, setHighlightedCustomerIdx] = useState(0);
+  const customerDropdownRef = useRef<HTMLDivElement>(null);
+  const customerInputRef = useRef<HTMLInputElement>(null);
+
   const [deliveryNoteNumber, setDeliveryNoteNumber] = useState('');
   const [dateReceived, setDateReceived] = useState(new Date().toISOString().split('T')[0]);
   const [deliveryFiles, setDeliveryFiles] = useState<JobFile[]>([]);
   const [customFieldValues, setCustomFieldValues] = useState<{ [colId: string]: string }>({});
+  const [selectedJobIdForEdit, setSelectedJobIdForEdit] = useState<string | null>(null);
+  const [formErrorMsg, setFormErrorMsg] = useState('');
+
+  const sortedCustomers = useMemo(() => {
+    return [...customers].sort((a, b) =>
+      (a.name || '').localeCompare(b.name || '', undefined, { sensitivity: 'base' })
+    );
+  }, [customers]);
+
+  const selectedCustomerObj = useMemo(() => {
+    return customers.find(c => c.id === selectedCustomerId) || null;
+  }, [customers, selectedCustomerId]);
+
+  const filteredCustomers = useMemo(() => {
+    if (!isFilteringCustomers || !customerSearchQuery.trim()) {
+      return sortedCustomers;
+    }
+    const q = customerSearchQuery.trim().toLowerCase();
+    return sortedCustomers.filter(c => {
+      const nameMatch = (c.name || '').toLowerCase().includes(q);
+      const codeMatch = (c.code || '').toLowerCase().includes(q);
+      const combined = `${c.name || ''}${c.code ? ` (${c.code})` : ''}`.toLowerCase();
+      return nameMatch || codeMatch || combined.includes(q);
+    });
+  }, [sortedCustomers, isFilteringCustomers, customerSearchQuery]);
+
+  const formatCustomerLabel = (c: Customer) => `${c.name}${c.code ? ` (${c.code})` : ''}`;
+
+  const handleSelectCustomerOption = (customer: Customer) => {
+    setSelectedCustomerId(customer.id);
+    setCustomerSearchQuery(formatCustomerLabel(customer));
+    setIsCustomerDropdownOpen(false);
+    setIsFilteringCustomers(false);
+    setHighlightedCustomerIdx(0);
+    setFormErrorMsg('');
+  };
+
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (customerDropdownRef.current && !customerDropdownRef.current.contains(e.target as Node)) {
+        setIsCustomerDropdownOpen(false);
+        setIsFilteringCustomers(false);
+        if (selectedCustomerObj) {
+          setCustomerSearchQuery(formatCustomerLabel(selectedCustomerObj));
+        }
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [selectedCustomerObj]);
 
   const getDefaultDueDate = (fromDateStr?: string) => {
     return fromDateStr || new Date().toISOString().split('T')[0];
@@ -257,30 +320,47 @@ export default function ReceivingView({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedCustomerId) {
-      alert("Please select a customer.");
+    setFormErrorMsg('');
+
+    let effectiveCustomerId = selectedCustomerId;
+    if (!effectiveCustomerId && customerSearchQuery.trim()) {
+      const q = customerSearchQuery.trim().toLowerCase();
+      const exactMatch = sortedCustomers.find(
+        c => (c.name || '').toLowerCase() === q || formatCustomerLabel(c).toLowerCase() === q
+      );
+      if (exactMatch) {
+        effectiveCustomerId = exactMatch.id;
+        setSelectedCustomerId(exactMatch.id);
+        setCustomerSearchQuery(formatCustomerLabel(exactMatch));
+      }
+    }
+
+    if (!effectiveCustomerId) {
+      setFormErrorMsg("Please select a valid customer from the dropdown list.");
+      setIsCustomerDropdownOpen(true);
+      customerInputRef.current?.focus();
       return;
     }
     if (!deliveryNoteNumber.trim()) {
-      alert("Please enter a Delivery Note number.");
+      setFormErrorMsg("Please enter a Delivery Note number.");
       return;
     }
 
     for (let i = 0; i < jobItems.length; i++) {
       const item = jobItems[i];
       if (!item.componentType?.trim()) {
-        alert(`Please select or enter a Component Type for Component Job #${i + 1}.`);
+        setFormErrorMsg(`Please select or enter a Component Type for Component Job #${i + 1}.`);
         return;
       }
       if (!item.modelName?.trim()) {
-        alert(`Please select or enter a Model for Component Job #${i + 1}.`);
+        setFormErrorMsg(`Please select or enter a Model for Component Job #${i + 1}.`);
         return;
       }
     }
 
     setIsSubmitting(true);
     try {
-      const customer = customers.find(c => c.id === selectedCustomerId);
+      const customer = customers.find(c => c.id === effectiveCustomerId);
       const customerName = customer ? customer.name : 'Unknown Customer';
       const customerCode = customer?.code || '';
 
@@ -305,7 +385,7 @@ export default function ReceivingView({
         return {
           id: jobId,
           deliveryNoteNumber,
-          customerId: selectedCustomerId,
+          customerId: effectiveCustomerId,
           customerName,
           customerCode: customerCode || undefined,
           customerBranch: customerCode || undefined,
@@ -334,6 +414,9 @@ export default function ReceivingView({
 
       // Reset Form on Success
       setSelectedCustomerId('');
+      setCustomerSearchQuery('');
+      setIsCustomerDropdownOpen(false);
+      setIsFilteringCustomers(false);
       setDeliveryNoteNumber('');
       setDeliveryFiles([]);
       setCustomFieldValues({});
@@ -349,7 +432,7 @@ export default function ReceivingView({
       setTimeout(() => setSuccessMsg(''), 5000);
     } catch (err) {
       console.error(err);
-      alert("An error occurred while saving the jobs.");
+      setFormErrorMsg("An error occurred while saving the jobs. Please try again.");
     } finally {
       setIsSubmitting(false);
     }
@@ -375,6 +458,22 @@ export default function ReceivingView({
         </div>
       )}
 
+      {formErrorMsg && (
+        <div className="bg-red-50 text-red-800 border border-red-200 p-4 rounded-xl flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <AlertCircle className="w-5 h-5 text-red-600 flex-shrink-0" />
+            <span className="font-medium text-sm">{formErrorMsg}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setFormErrorMsg('')}
+            className="text-red-500 hover:text-red-700 p-1 rounded-lg hover:bg-red-100 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       <form onSubmit={handleSubmit} className="space-y-6">
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           {/* Section 1: Delivery Sheet Information */}
@@ -385,22 +484,165 @@ export default function ReceivingView({
               </div>
               
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                {/* Customer */}
-                <div>
+                {/* Customer Searchable Alphabetical Dropdown */}
+                <div ref={customerDropdownRef} className="relative">
                   <label className="block text-xs font-semibold text-slate-600 mb-1.5">Customer *</label>
-                  <select
-                    value={selectedCustomerId}
-                    onChange={(e) => setSelectedCustomerId(e.target.value)}
-                    required
-                    className="w-full bg-white border border-slate-200 rounded-xl px-4 py-2.5 text-sm focus:outline-hidden focus:border-blue-500 font-medium"
-                  >
-                    <option value="">-- Select Customer --</option>
-                    {[...customers]
-                      .sort((a, b) => (a.name || '').localeCompare(b.name || '', undefined, { sensitivity: 'base' }))
-                      .map(c => (
-                        <option key={c.id} value={c.id}>{c.name}{c.code ? ` (${c.code})` : ''}</option>
-                      ))}
-                  </select>
+                  <div className="relative">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      ref={customerInputRef}
+                      type="text"
+                      value={customerSearchQuery}
+                      onFocus={() => {
+                        setIsCustomerDropdownOpen(true);
+                        setIsFilteringCustomers(false);
+                        setHighlightedCustomerIdx(0);
+                      }}
+                      onClick={() => {
+                        setIsCustomerDropdownOpen(true);
+                        setIsFilteringCustomers(false);
+                      }}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setCustomerSearchQuery(val);
+                        setIsFilteringCustomers(true);
+                        setIsCustomerDropdownOpen(true);
+                        setHighlightedCustomerIdx(0);
+                        setFormErrorMsg('');
+                        if (selectedCustomerObj && val !== formatCustomerLabel(selectedCustomerObj)) {
+                          setSelectedCustomerId('');
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'ArrowDown') {
+                          e.preventDefault();
+                          setIsCustomerDropdownOpen(true);
+                          setHighlightedCustomerIdx(prev =>
+                            filteredCustomers.length > 0 ? (prev + 1) % filteredCustomers.length : 0
+                          );
+                        } else if (e.key === 'ArrowUp') {
+                          e.preventDefault();
+                          setIsCustomerDropdownOpen(true);
+                          setHighlightedCustomerIdx(prev =>
+                            filteredCustomers.length > 0
+                              ? (prev - 1 + filteredCustomers.length) % filteredCustomers.length
+                              : 0
+                          );
+                        } else if (e.key === 'Enter') {
+                          if (isCustomerDropdownOpen) {
+                            e.preventDefault();
+                            const target = filteredCustomers[highlightedCustomerIdx] || (filteredCustomers.length === 1 ? filteredCustomers[0] : null);
+                            if (target) {
+                              handleSelectCustomerOption(target);
+                            }
+                          }
+                        } else if (e.key === 'Escape') {
+                          setIsCustomerDropdownOpen(false);
+                          setIsFilteringCustomers(false);
+                          if (selectedCustomerObj) {
+                            setCustomerSearchQuery(formatCustomerLabel(selectedCustomerObj));
+                          }
+                        }
+                      }}
+                      placeholder="Type to filter customers..."
+                      autoComplete="off"
+                      aria-expanded={isCustomerDropdownOpen}
+                      aria-autocomplete="list"
+                      role="combobox"
+                      className={`w-full bg-white border rounded-xl pl-9 pr-14 py-2.5 text-sm focus:outline-hidden font-medium transition-colors ${
+                        isCustomerDropdownOpen
+                          ? 'border-blue-500 ring-2 ring-blue-500/15'
+                          : 'border-slate-200 focus:border-blue-500'
+                      }`}
+                    />
+                    <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-0.5">
+                      {(customerSearchQuery || selectedCustomerId) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedCustomerId('');
+                            setCustomerSearchQuery('');
+                            setIsFilteringCustomers(false);
+                            setIsCustomerDropdownOpen(true);
+                            setHighlightedCustomerIdx(0);
+                            customerInputRef.current?.focus();
+                          }}
+                          title="Clear customer"
+                          className="p-1 text-slate-400 hover:text-slate-600 rounded-md hover:bg-slate-100 cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextOpen = !isCustomerDropdownOpen;
+                          setIsCustomerDropdownOpen(nextOpen);
+                          setIsFilteringCustomers(false);
+                          if (nextOpen) {
+                            customerInputRef.current?.focus();
+                          }
+                        }}
+                        title="Toggle customer list"
+                        className="p-1 text-slate-400 hover:text-slate-600 rounded-md hover:bg-slate-100 cursor-pointer"
+                      >
+                        <ChevronDown className={`w-4 h-4 transition-transform ${isCustomerDropdownOpen ? 'rotate-180' : ''}`} />
+                      </button>
+                    </div>
+                  </div>
+
+                  {isCustomerDropdownOpen && (
+                    <div className="absolute z-30 mt-1.5 w-full bg-white border border-slate-200 rounded-xl shadow-xl overflow-hidden">
+                      <div className="px-3 py-1.5 bg-slate-50 border-b border-slate-100 flex items-center justify-between text-[10px] font-semibold text-slate-500 uppercase tracking-wider">
+                        <span>
+                          {isFilteringCustomers && customerSearchQuery.trim()
+                            ? `Matching (${filteredCustomers.length} of ${sortedCustomers.length})`
+                            : `All Customers A–Z (${sortedCustomers.length})`}
+                        </span>
+                      </div>
+                      <ul className="max-h-60 overflow-y-auto divide-y divide-slate-50 py-1" role="listbox">
+                        {filteredCustomers.length === 0 ? (
+                          <li className="px-3.5 py-3 text-xs text-slate-400 text-center">
+                            No customers match "{customerSearchQuery}"
+                          </li>
+                        ) : (
+                          filteredCustomers.map((c, cIdx) => {
+                            const isSelected = c.id === selectedCustomerId;
+                            const isHighlighted = cIdx === highlightedCustomerIdx;
+                            return (
+                              <li
+                                key={c.id}
+                                role="option"
+                                aria-selected={isSelected}
+                                onMouseEnter={() => setHighlightedCustomerIdx(cIdx)}
+                                onMouseDown={(e) => {
+                                  e.preventDefault();
+                                  handleSelectCustomerOption(c);
+                                }}
+                                className={`px-3.5 py-2 text-xs cursor-pointer flex items-center justify-between gap-2 transition-colors ${
+                                  isSelected
+                                    ? 'bg-blue-50 text-blue-800 font-bold'
+                                    : isHighlighted
+                                      ? 'bg-slate-100 text-slate-900 font-semibold'
+                                      : 'text-slate-700 hover:bg-slate-50 font-medium'
+                                }`}
+                              >
+                                <span className="truncate">{c.name}</span>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  {c.code && (
+                                    <span className="text-[10px] font-mono bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded border border-slate-200">
+                                      {c.code}
+                                    </span>
+                                  )}
+                                  {isSelected && <Check className="w-3.5 h-3.5 text-blue-600" />}
+                                </div>
+                              </li>
+                            );
+                          })
+                        )}
+                      </ul>
+                    </div>
+                  )}
                 </div>
 
                 {/* Delivery Note Number */}
@@ -832,8 +1074,13 @@ export default function ReceivingView({
                   </thead>
                   <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
                     {receivedJobs.map(job => (
-                      <tr key={job.id} className="hover:bg-slate-50/80 transition-colors">
-                        <td className="py-3 px-4 pl-6 font-mono font-bold text-slate-900">{job.id}</td>
+                      <tr
+                        key={job.id}
+                        onClick={() => onUpdateJob && setSelectedJobIdForEdit(job.id)}
+                        className={`transition-colors ${onUpdateJob ? 'hover:bg-blue-50/50 cursor-pointer group' : 'hover:bg-slate-50/80'}`}
+                        title={onUpdateJob ? 'Click to edit received component details or photos' : undefined}
+                      >
+                        <td className="py-3 px-4 pl-6 font-mono font-bold text-slate-900 group-hover:text-blue-700">{job.id}</td>
                         <td className="py-3 px-4 font-mono text-slate-700">{job.deliveryNoteNumber}</td>
                         <td className="py-3 px-4 font-semibold text-slate-800">{job.customerName}</td>
                         <td className="py-3 px-4">
@@ -854,10 +1101,25 @@ export default function ReceivingView({
                         <td className="py-3 px-4 font-mono text-slate-500">{job.serialNumber || 'N/A'}</td>
                         <td className="py-3 px-4 font-mono text-slate-500">{job.dateReceived}</td>
                         <td className="py-3 px-4 pr-6 text-right">
-                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-md">
-                            <ImageIcon className="w-3 h-3 text-slate-400" />
-                            {(job.files || []).length}
-                          </span>
+                          <div className="inline-flex items-center gap-2 justify-end">
+                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-md">
+                              <ImageIcon className="w-3 h-3 text-slate-400" />
+                              {(job.files || []).length}
+                            </span>
+                            {onUpdateJob && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setSelectedJobIdForEdit(job.id);
+                                }}
+                                className="inline-flex items-center gap-1 text-[11px] font-bold text-blue-700 hover:text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 px-2.5 py-1 rounded-lg transition-colors cursor-pointer"
+                              >
+                                <Edit3 className="w-3 h-3" />
+                                <span>Edit</span>
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -866,6 +1128,24 @@ export default function ReceivingView({
               </div>
             )}
           </div>
+        );
+      })()}
+
+      {/* Edit Received Component Details Modal */}
+      {selectedJobIdForEdit && onUpdateJob && (() => {
+        const jobToEdit = existingJobs.find(j => j.id === selectedJobIdForEdit) || null;
+        if (!jobToEdit) return null;
+        return (
+          <ReceivedJobDetailModal
+            isOpen={Boolean(jobToEdit)}
+            job={jobToEdit}
+            onClose={() => setSelectedJobIdForEdit(null)}
+            onSaveJob={onUpdateJob}
+            customers={customers}
+            componentsList={componentsList}
+            customColumns={customColumns}
+            currentUser={currentUser}
+          />
         );
       })()}
 

@@ -1,5 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { Job, ComponentMatrix, JobQuoteStep, getPreQuoteId, isJobManualComponent } from '../types';
+import PreQuoteDocumentModal, { PreQuoteGroup } from './PreQuoteDocumentModal';
+import EditPreQuoteModal from './EditPreQuoteModal';
+import { computePreQuoteGroupTotalCost, getStepsForJobInGroup, stripJobPrefixFromStepName } from '../utils/preQuoteHelpers';
 import { 
   Calculator, 
   Search, 
@@ -7,19 +10,22 @@ import {
   Trash2, 
   CheckCircle, 
   AlertCircle, 
-  DollarSign, 
   ArrowRight,
   RefreshCw,
-  Edit2,
   Lock,
-  Unlock,
   Link,
   Unlink,
   Layers,
   Check,
   Clock,
   X,
-  Wrench
+  Wrench,
+  FileText,
+  Eye,
+  Printer,
+  Edit2,
+  CheckSquare,
+  Square
 } from 'lucide-react';
 
 interface PreQuoteViewProps {
@@ -39,6 +45,15 @@ export default function PreQuoteView({
   currentUser,
   initialJob
 }: PreQuoteViewProps) {
+  // Top banner mode slider: 'create' (Pre Quote) | 'issued' (Issued PreQuotes)
+  const [activeTopTab, setActiveTopTab] = useState<'create' | 'issued'>('create');
+  const [issuedSearchTerm, setIssuedSearchTerm] = useState('');
+  const [issuedTickFilter, setIssuedTickFilter] = useState<'all' | 'pending' | 'quoted'>('all');
+  const [selectedIssuedGroupForDoc, setSelectedIssuedGroupForDoc] = useState<PreQuoteGroup | null>(null);
+  const [selectedIssuedGroupForEdit, setSelectedIssuedGroupForEdit] = useState<PreQuoteGroup | null>(null);
+  const [togglingPreQuoteId, setTogglingPreQuoteId] = useState<string | null>(null);
+  const [externalQuoteMadeOnSubmit, setExternalQuoteMadeOnSubmit] = useState(false);
+
   // Helpers to group and manage deliveries
   const [selectedGroupJobs, setSelectedGroupJobs] = useState<Job[]>([]);
   const [selectedDeliveryNote, setSelectedDeliveryNote] = useState<string | null>(null);
@@ -49,6 +64,11 @@ export default function PreQuoteView({
   // Sync initialJob
   useEffect(() => {
     if (initialJob) {
+      if (initialJob.status === 'PreQuoted' || Boolean(initialJob.preQuoteDetails?.steps?.length)) {
+        setActiveTopTab('issued');
+      } else {
+        setActiveTopTab('create');
+      }
       if (initialJob.deliveryNoteNumber) {
         setSelectedDeliveryNote(initialJob.deliveryNoteNumber);
         const group = jobs.filter(j => j.deliveryNoteNumber === initialJob.deliveryNoteNumber);
@@ -59,8 +79,15 @@ export default function PreQuoteView({
     }
   }, [initialJob?.id, jobs]);
 
+  useEffect(() => {
+    if (initialJob) {
+      setSelectedJobForMatrix(initialJob);
+    }
+  }, [initialJob?.id]);
+
   // Active Quote Draft
   const [quoteSteps, setQuoteSteps] = useState<JobQuoteStep[]>([]);
+  const [lineItemsScopeFilter, setLineItemsScopeFilter] = useState<'all' | 'selected'>('all');
   const [quoterName, setQuoterName] = useState(currentUser?.displayName || currentUser?.email || '');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -283,6 +310,7 @@ export default function PreQuoteView({
     setManualStepName('');
     setManualStepPrice('');
     setManualStepQty(1);
+    setExternalQuoteMadeOnSubmit(false);
   };
 
   const handleLinkJob = (jobToLink: Job) => {
@@ -422,17 +450,26 @@ export default function PreQuoteView({
       const existingPqId = selectedGroupJobs.find(j => j.preQuoteDetails?.preQuoteId)?.preQuoteDetails?.preQuoteId;
       const sharedPqId = existingPqId || getPreQuoteId(selectedGroupJobs[0], jobs);
 
-      // Save pre-quote to all jobs in the quote group
+      // Save pre-quote to all jobs in the quote group (per-job scoped steps & subtotal)
+      const todayStr = new Date().toISOString().split('T')[0];
       const updatePromises = selectedGroupJobs.map(job => {
+        const { steps: jobSteps, totalCost: jobTotalCost } = getStepsForJobInGroup(
+          quoteSteps,
+          job,
+          selectedGroupJobs
+        );
         const updatedJob: Job = {
           ...job,
           status: 'PreQuoted',
           preQuoteDetails: {
             preQuoteId: sharedPqId,
-            steps: quoteSteps,
-            totalCost,
-            quotedAt: new Date().toISOString().split('T')[0],
-            quotedBy: quoterName
+            steps: jobSteps,
+            totalCost: jobTotalCost,
+            quotedAt: todayStr,
+            quotedBy: quoterName,
+            externalQuoteCreated: externalQuoteMadeOnSubmit,
+            externalQuoteCreatedAt: externalQuoteMadeOnSubmit ? todayStr : undefined,
+            externalQuoteCreatedBy: externalQuoteMadeOnSubmit ? quoterName : undefined
           },
           updatedAt: new Date().toISOString()
         };
@@ -442,6 +479,7 @@ export default function PreQuoteView({
       await Promise.all(updatePromises);
       setSelectedGroupJobs([]);
       setSelectedDeliveryNote(null);
+      setExternalQuoteMadeOnSubmit(false);
       alert(`Quote approved and applied to ${selectedGroupJobs.length} components.`);
     } catch (error) {
       console.error(error);
@@ -458,17 +496,192 @@ export default function PreQuoteView({
       : []
   ).filter(name => selectedJobForMatrix ? !quoteSteps.some(qs => qs.stepName === `${selectedJobForMatrix.id} - ${name}`) : true);
 
+  // Issued PreQuotes grouping & filtering
+  const readyForQuoteTotalCount = useMemo(
+    () => relevantGroups.filter(g => !g.isBlocked).length,
+    [relevantGroups]
+  );
+
+  const issuedPreQuoteGroups: PreQuoteGroup[] = useMemo(() => {
+    const preQuotedJobs = jobs.filter(
+      j => j.status === 'PreQuoted' || Boolean(j.preQuoteDetails?.steps && j.preQuoteDetails.steps.length > 0)
+    );
+    const map = new Map<string, Job[]>();
+    preQuotedJobs.forEach(job => {
+      const pqId = getPreQuoteId(job, jobs);
+      if (!map.has(pqId)) {
+        map.set(pqId, []);
+      }
+      map.get(pqId)!.push(job);
+    });
+
+    const groups: PreQuoteGroup[] = [];
+    map.forEach((groupedJobs, pqId) => {
+      const customerName = groupedJobs[0]?.customerName || 'Unknown Customer';
+      const deliveryNotes = Array.from(new Set(groupedJobs.map(j => j.deliveryNoteNumber).filter(Boolean)));
+      const totalCost = computePreQuoteGroupTotalCost(groupedJobs);
+      const quotedBy = groupedJobs.find(j => j.preQuoteDetails?.quotedBy)?.preQuoteDetails?.quotedBy || 'Estimator';
+      const quotedAt = groupedJobs.find(j => j.preQuoteDetails?.quotedAt)?.preQuoteDetails?.quotedAt || groupedJobs[0]?.dateReceived || '';
+      const hasJobCard = groupedJobs.some(
+        j => Boolean(j.jobCardDetails?.jobCardNumber) || j.status === 'JobCardCreated' || j.status === 'Closed'
+      );
+      const jobCardNumbers = Array.from(new Set(groupedJobs.map(j => j.jobCardDetails?.jobCardNumber).filter(Boolean))) as string[];
+      const externalQuoteCreated = groupedJobs.some(j => Boolean(j.preQuoteDetails?.externalQuoteCreated));
+      const externalQuoteCreatedAt = groupedJobs.find(j => j.preQuoteDetails?.externalQuoteCreatedAt)?.preQuoteDetails?.externalQuoteCreatedAt;
+      const externalQuoteCreatedBy = groupedJobs.find(j => j.preQuoteDetails?.externalQuoteCreatedBy)?.preQuoteDetails?.externalQuoteCreatedBy;
+
+      groups.push({
+        preQuoteId: pqId,
+        jobs: groupedJobs,
+        customerName,
+        deliveryNotes,
+        totalCost,
+        quotedBy,
+        quotedAt,
+        hasJobCard,
+        jobCardNumbers,
+        externalQuoteCreated,
+        externalQuoteCreatedAt,
+        externalQuoteCreatedBy
+      });
+    });
+
+    return groups.sort((a, b) => {
+      const dateCmp = (b.quotedAt || '').localeCompare(a.quotedAt || '');
+      if (dateCmp !== 0) return dateCmp;
+      return b.preQuoteId.localeCompare(a.preQuoteId);
+    });
+  }, [jobs]);
+
+  const issuedQuotedTickCount = useMemo(
+    () => issuedPreQuoteGroups.filter(g => Boolean(g.externalQuoteCreated)).length,
+    [issuedPreQuoteGroups]
+  );
+
+  const issuedPendingTickCount = issuedPreQuoteGroups.length - issuedQuotedTickCount;
+
+  const filteredIssuedPreQuotes = useMemo(() => {
+    const q = issuedSearchTerm.trim().toLowerCase();
+    return issuedPreQuoteGroups.filter(group => {
+      if (issuedTickFilter === 'pending' && group.externalQuoteCreated) return false;
+      if (issuedTickFilter === 'quoted' && !group.externalQuoteCreated) return false;
+      if (!q) return true;
+      return (
+        group.preQuoteId.toLowerCase().includes(q) ||
+        group.customerName.toLowerCase().includes(q) ||
+        group.quotedBy.toLowerCase().includes(q) ||
+        group.deliveryNotes.some(dn => dn.toLowerCase().includes(q)) ||
+        group.jobs.some(
+          j =>
+            j.id.toLowerCase().includes(q) ||
+            (j.componentType || '').toLowerCase().includes(q) ||
+            (j.modelName || '').toLowerCase().includes(q) ||
+            (j.serialNumber || '').toLowerCase().includes(q)
+        )
+      );
+    });
+  }, [issuedPreQuoteGroups, issuedSearchTerm, issuedTickFilter]);
+
+  const handleToggleExternalQuoteTick = async (group: PreQuoteGroup) => {
+    const nextTicked = !group.externalQuoteCreated;
+    const todayStr = new Date().toISOString().split('T')[0];
+    const actorName = currentUser?.displayName || currentUser?.email || 'Estimator';
+    setTogglingPreQuoteId(group.preQuoteId);
+    try {
+      await Promise.all(
+        group.jobs.map(job => {
+          const updatedJob: Job = {
+            ...job,
+            preQuoteDetails: {
+              ...(job.preQuoteDetails || {}),
+              preQuoteId: job.preQuoteDetails?.preQuoteId || group.preQuoteId,
+              externalQuoteCreated: nextTicked,
+              externalQuoteCreatedAt: nextTicked ? todayStr : undefined,
+              externalQuoteCreatedBy: nextTicked ? actorName : undefined
+            },
+            updatedAt: new Date().toISOString()
+          };
+          return onUpdateJob(updatedJob);
+        })
+      );
+    } catch (err) {
+      console.error('Error toggling external quote status:', err);
+      alert('Failed to save quote tick status. Please try again.');
+    } finally {
+      setTogglingPreQuoteId(null);
+    }
+  };
+
   return (
     <div className="space-y-6" id="prequote-view-root">
-      {/* Header */}
-      <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-sm text-center">
-        <h1 className="text-xl sm:text-2xl font-bold text-slate-800 font-display flex items-center justify-center gap-2">
-          <Calculator className="w-6 h-6 text-purple-500" />
-          Pre Quote
-        </h1>
+      {/* Header with Top Slider between Pre Quote and Issued PreQuotes */}
+      <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-sm flex flex-col md:flex-row items-center justify-between gap-4">
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-purple-50 border border-purple-200 flex items-center justify-center text-purple-600 shrink-0">
+            <Calculator className="w-5 h-5" />
+          </div>
+          <div className="text-center md:text-left">
+            <h1 className="text-xl sm:text-2xl font-bold text-slate-800 font-display">
+              Pre Quote
+            </h1>
+            <p className="text-xs text-slate-500">
+              {activeTopTab === 'create'
+                ? 'Build repair estimates for inspected deliveries and pass them to Job Cards'
+                : 'View all issued pre-quotes and tick once the formal quote has been made on your quoting software'}
+            </p>
+          </div>
+        </div>
+
+        {/* Top Banner Mode Slider */}
+        <div
+          className="bg-slate-100 p-1 rounded-xl border border-slate-200 inline-grid grid-cols-2 w-full sm:w-auto min-w-[300px]"
+          role="tablist"
+          aria-label="Pre Quote Mode Slider"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTopTab === 'create'}
+            onClick={() => setActiveTopTab('create')}
+            className={`px-4 py-2 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap ${
+              activeTopTab === 'create'
+                ? 'bg-white text-purple-700 shadow-xs border border-slate-200/80'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Calculator className="w-3.5 h-3.5 shrink-0" />
+            <span>Pre Quote</span>
+            <span className={`text-[10px] font-extrabold px-1.5 py-0.5 rounded-full ${
+              activeTopTab === 'create' ? 'bg-purple-100 text-purple-800' : 'bg-slate-200 text-slate-700'
+            }`}>
+              {readyForQuoteTotalCount}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTopTab === 'issued'}
+            onClick={() => setActiveTopTab('issued')}
+            className={`px-4 py-2 rounded-lg text-xs font-bold transition-all flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap ${
+              activeTopTab === 'issued'
+                ? 'bg-white text-purple-700 shadow-xs border border-slate-200/80'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <FileText className="w-3.5 h-3.5 shrink-0" />
+            <span>Issued PreQuotes</span>
+            <span className={`text-[10px] font-extrabold px-1.5 py-0.5 rounded-full ${
+              activeTopTab === 'issued' ? 'bg-purple-100 text-purple-800' : 'bg-slate-200 text-slate-700'
+            }`}>
+              {issuedPreQuoteGroups.length}
+            </span>
+          </button>
+        </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      {activeTopTab === 'create' && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Left Column: Delivery Queues */}
         <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm lg:col-span-1 space-y-5 text-left">
           <div className="flex items-center justify-between border-b border-slate-200 pb-3">
@@ -773,11 +986,12 @@ export default function PreQuoteView({
                   {/* Selector for which component's matrix to view */}
                   <div className="space-y-2 text-left">
                     <label className="block text-xs font-bold text-slate-500 uppercase tracking-wider">
-                      Active Component Scope
+                      Active Component Scope <span className="font-normal normal-case text-slate-400">(steps added below apply only to the selected component)</span>
                     </label>
                     <div className="flex flex-wrap gap-2">
                       {selectedGroupJobs.map(job => {
                         const isJobManual = isJobManualComponent(job, componentsList);
+                        const compStepCount = quoteSteps.filter(s => s.stepName.startsWith(`${job.id} - `)).length;
                         return (
                           <button
                             key={job.id}
@@ -790,7 +1004,12 @@ export default function PreQuoteView({
                             }`}
                           >
                             <span className={`w-2.5 h-2.5 rounded-full ${selectedJobForMatrix?.id === job.id ? 'bg-white' : 'bg-purple-500'}`}></span>
-                            {job.id} ({job.modelName})
+                            <span>{job.id} ({job.modelName})</span>
+                            <span className={`text-[10px] font-semibold px-1.5 py-0.2 rounded ${
+                              selectedJobForMatrix?.id === job.id ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-500'
+                            }`}>
+                              {compStepCount} {compStepCount === 1 ? 'step' : 'steps'}
+                            </span>
                             {isJobManual && (
                               <span className={`text-[9px] px-1.5 py-0.2 rounded font-extrabold uppercase ${
                                 selectedJobForMatrix?.id === job.id ? 'bg-amber-400 text-amber-950' : 'bg-amber-100 text-amber-800'
@@ -1050,12 +1269,43 @@ export default function PreQuoteView({
 
                 {/* Active quote steps list table */}
                 <div className="space-y-3">
-                  <h3 className="text-xs font-bold text-slate-400 uppercase tracking-wider text-left">Consolidated Quote Line Items</h3>
-                  <div className="border border-slate-200 rounded-xl overflow-hidden">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <h3 className="text-xs font-bold text-slate-400 uppercase tracking-wider text-left">
+                      Quote Line Items ({quoteSteps.length})
+                    </h3>
+                    {selectedGroupJobs.length > 1 && selectedJobForMatrix && (
+                      <div className="inline-flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200 self-start sm:self-auto">
+                        <button
+                          type="button"
+                          onClick={() => setLineItemsScopeFilter('all')}
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer ${
+                            lineItemsScopeFilter === 'all'
+                              ? 'bg-white text-slate-900 shadow-2xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          All Components ({quoteSteps.length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setLineItemsScopeFilter('selected')}
+                          className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition-all cursor-pointer ${
+                            lineItemsScopeFilter === 'selected'
+                              ? 'bg-white text-purple-700 shadow-2xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          Only {selectedJobForMatrix.id} ({quoteSteps.filter(s => s.stepName.startsWith(`${selectedJobForMatrix.id} - `)).length})
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  <div className="border border-slate-200 rounded-xl overflow-hidden overflow-x-auto">
                     <table className="w-full text-left text-xs">
                       <thead>
                         <tr className="bg-slate-50 text-slate-400 uppercase font-semibold border-b border-slate-200 text-[9px] tracking-wider">
-                          <th className="p-3 pl-4">Step Description</th>
+                          <th className="p-3 pl-4">Component</th>
+                          <th className="p-3">Step Description</th>
                           <th className="p-3">Source</th>
                           <th className="p-3 w-20 text-center">Qty</th>
                           <th className="p-3 w-28">Price/Each (R)</th>
@@ -1064,78 +1314,98 @@ export default function PreQuoteView({
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {quoteSteps.map((step, idx) => {
-                          const qty = step.quantity || 1;
-                          const subtotal = step.price * qty;
+                        {(() => {
+                          const visibleItems = quoteSteps
+                            .map((step, idx) => ({ step, idx }))
+                            .filter(({ step }) => {
+                              if (lineItemsScopeFilter !== 'selected' || !selectedJobForMatrix) return true;
+                              return step.stepName.startsWith(`${selectedJobForMatrix.id} - `);
+                            });
 
-                          return (
-                            <tr key={`${step.stepName}-${idx}`} className="hover:bg-slate-50/40">
-                              <td className="p-3 pl-4 font-medium text-slate-800 text-left">
-                                {step.stepName}
-                              </td>
-                              <td className="p-3 text-left">
-                                {(() => {
-                                  const stepJobId = step.stepName.split(' - ')[0];
-                                  const matchedJob = selectedGroupJobs.find(j => j.id === stepJobId);
-                                  const isStepJobManual = isJobManualComponent(matchedJob, componentsList);
-                                  if (isStepJobManual) {
-                                    return (
-                                      <span className="bg-amber-100 text-amber-900 border border-amber-200 px-2 py-0.5 rounded text-[10px] font-bold flex items-center gap-1 w-fit">
-                                        <Wrench className="w-2.5 h-2.5 text-amber-700" />
-                                        Manual Step
-                                      </span>
-                                    );
-                                  }
-                                  return step.isCustom ? (
+                          if (visibleItems.length === 0) {
+                            return (
+                              <tr>
+                                <td colSpan={7} className="p-6 text-center text-slate-400 italic">
+                                  {quoteSteps.length === 0
+                                    ? 'No repair steps added. Select a component above and add matrix or custom steps.'
+                                    : `No repair steps added yet for ${selectedJobForMatrix?.id || 'selected component'}.`}
+                                </td>
+                              </tr>
+                            );
+                          }
+
+                          return visibleItems.map(({ step, idx }) => {
+                            const qty = step.quantity || 1;
+                            const subtotal = step.price * qty;
+                            const stepJobId = step.stepName.split(' - ')[0];
+                            const matchedJob = selectedGroupJobs.find(j => j.id === stepJobId);
+                            const isStepJobManual = isJobManualComponent(matchedJob, componentsList);
+                            const cleanDesc = stripJobPrefixFromStepName(step.stepName, matchedJob?.id);
+
+                            return (
+                              <tr key={`${step.stepName}-${idx}`} className="hover:bg-slate-50/40">
+                                <td className="p-3 pl-4 text-left whitespace-nowrap">
+                                  <div className="font-mono font-bold text-purple-900 text-[11px]">
+                                    {matchedJob ? matchedJob.id : stepJobId}
+                                  </div>
+                                  {matchedJob && (
+                                    <div className="text-[10px] text-slate-500 truncate max-w-[130px]">
+                                      {matchedJob.componentType}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="p-3 font-medium text-slate-800 text-left">
+                                  {cleanDesc}
+                                </td>
+                                <td className="p-3 text-left">
+                                  {isStepJobManual ? (
+                                    <span className="bg-amber-100 text-amber-900 border border-amber-200 px-2 py-0.5 rounded text-[10px] font-bold flex items-center gap-1 w-fit">
+                                      <Wrench className="w-2.5 h-2.5 text-amber-700" />
+                                      Manual Step
+                                    </span>
+                                  ) : step.isCustom ? (
                                     <span className="bg-amber-50 text-amber-700 border border-amber-100 px-2 py-0.5 rounded text-[10px]">Custom</span>
                                   ) : (
                                     <span className="bg-blue-50 text-blue-700 border border-blue-100 px-2 py-0.5 rounded text-[10px]">Pricing Matrix</span>
-                                  );
-                                })()}
-                              </td>
-                              <td className="p-3 text-center">
-                                <input
-                                  type="number"
-                                  min="1"
-                                  value={qty}
-                                  onChange={(e) => handleQuantityChange(idx, Number(e.target.value))}
-                                  className="w-14 border border-slate-200 rounded-lg px-2 py-1 text-xs text-slate-800 focus:outline-hidden font-bold text-center bg-white"
-                                />
-                              </td>
-                              <td className="p-3">
-                                <div className="flex items-center gap-1.5 border border-slate-200 rounded-lg px-2 py-1 max-w-[110px] bg-white">
-                                  <span className="text-slate-400 font-semibold font-sans text-xs">R</span>
+                                  )}
+                                </td>
+                                <td className="p-3 text-center">
                                   <input
                                     type="number"
-                                    min="0"
-                                    value={step.price}
-                                    onChange={(e) => handlePriceChange(idx, Number(e.target.value))}
-                                    className="w-full bg-transparent border-0 p-0 text-xs text-slate-700 focus:ring-0 focus:outline-hidden font-bold text-right"
+                                    min="1"
+                                    value={qty}
+                                    onChange={(e) => handleQuantityChange(idx, Number(e.target.value))}
+                                    className="w-14 border border-slate-200 rounded-lg px-2 py-1 text-xs text-slate-800 focus:outline-hidden font-bold text-center bg-white"
                                   />
-                                </div>
-                              </td>
-                              <td className="p-3 text-right font-bold font-mono text-slate-900">
-                                {formatCurrency(subtotal)}
-                              </td>
-                              <td className="p-3 text-right pr-4">
-                                <button
-                                  type="button"
-                                  onClick={() => removeStep(idx)}
-                                  className="text-red-500 hover:text-red-700 p-1.5 rounded-lg hover:bg-red-50 cursor-pointer"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              </td>
-                            </tr>
-                          );
-                        })}
-                        {quoteSteps.length === 0 && (
-                          <tr>
-                            <td colSpan={6} className="p-6 text-center text-slate-400 italic">
-                              No repair steps added. Please select matrix steps or add custom ones above.
-                            </td>
-                          </tr>
-                        )}
+                                </td>
+                                <td className="p-3">
+                                  <div className="flex items-center gap-1.5 border border-slate-200 rounded-lg px-2 py-1 max-w-[110px] bg-white">
+                                    <span className="text-slate-400 font-semibold font-sans text-xs">R</span>
+                                    <input
+                                      type="number"
+                                      min="0"
+                                      value={step.price}
+                                      onChange={(e) => handlePriceChange(idx, Number(e.target.value))}
+                                      className="w-full bg-transparent border-0 p-0 text-xs text-slate-700 focus:ring-0 focus:outline-hidden font-bold text-right"
+                                    />
+                                  </div>
+                                </td>
+                                <td className="p-3 text-right font-bold font-mono text-slate-900">
+                                  {formatCurrency(subtotal)}
+                                </td>
+                                <td className="p-3 text-right pr-4">
+                                  <button
+                                    type="button"
+                                    onClick={() => removeStep(idx)}
+                                    className="text-red-500 hover:text-red-700 p-1.5 rounded-lg hover:bg-red-50 cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                          });
+                        })()}
                       </tbody>
                     </table>
                   </div>
@@ -1194,25 +1464,38 @@ export default function PreQuoteView({
               </div>
 
               {/* Footer */}
-              <div className="p-6 border-t border-slate-200 bg-slate-50/50 flex items-center justify-end gap-3">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedGroupJobs([]);
-                    setSelectedDeliveryNote(null);
-                  }}
-                  className="px-4 py-2 text-sm font-semibold text-slate-600 hover:text-slate-800 hover:bg-slate-100 rounded-xl transition-colors cursor-pointer"
-                >
-                  Cancel Quote
-                </button>
-                <button
-                  type="submit"
-                  disabled={isSubmitting}
-                  className="inline-flex items-center gap-2 bg-purple-600 hover:bg-purple-700 text-white font-semibold px-5 py-2.5 rounded-xl text-sm transition-all shadow-sm hover:shadow-md disabled:opacity-55 cursor-pointer"
-                >
-                  {isSubmitting ? 'Saving Estimates...' : 'Approve & Pass to Job Cards'}
-                  <ArrowRight className="w-4 h-4" />
-                </button>
+              <div className="p-6 border-t border-slate-200 bg-slate-50/50 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <label className="inline-flex items-center gap-2.5 text-xs font-semibold text-slate-700 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={externalQuoteMadeOnSubmit}
+                    onChange={(e) => setExternalQuoteMadeOnSubmit(e.target.checked)}
+                    className="w-4 h-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                  />
+                  <span>Quote already made in external software</span>
+                </label>
+
+                <div className="flex items-center justify-end gap-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedGroupJobs([]);
+                      setSelectedDeliveryNote(null);
+                      setExternalQuoteMadeOnSubmit(false);
+                    }}
+                    className="px-4 py-2 text-sm font-semibold text-slate-600 hover:text-slate-800 hover:bg-slate-100 rounded-xl transition-colors cursor-pointer"
+                  >
+                    Cancel Quote
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSubmitting}
+                    className="inline-flex items-center gap-2 bg-purple-600 hover:bg-purple-700 text-white font-semibold px-5 py-2.5 rounded-xl text-sm transition-all shadow-sm hover:shadow-md disabled:opacity-55 cursor-pointer"
+                  >
+                    {isSubmitting ? 'Saving Estimates...' : 'Approve & Pass to Job Cards'}
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
             </form>
           ) : (
@@ -1226,6 +1509,276 @@ export default function PreQuoteView({
           )}
         </div>
       </div>
+      )}
+
+      {/* ==================== TAB 2: ISSUED PREQUOTES ==================== */}
+      {activeTopTab === 'issued' && (
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden text-left">
+          {/* Toolbar */}
+          <div className="p-5 border-b border-slate-200 bg-slate-50/70 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div>
+              <h2 className="text-base font-bold text-slate-800 font-display">
+                Issued PreQuotes Register
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {issuedPreQuoteGroups.length} issued {issuedPreQuoteGroups.length === 1 ? 'pre-quote' : 'pre-quotes'} · {issuedPendingTickCount} awaiting quote tick · {issuedQuotedTickCount} ticked as quoted
+              </p>
+            </div>
+
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+              {/* Filter Slider */}
+              <div className="bg-slate-200/70 p-1 rounded-xl inline-flex items-center gap-1 border border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setIssuedTickFilter('all')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                    issuedTickFilter === 'all'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  All ({issuedPreQuoteGroups.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIssuedTickFilter('pending')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                    issuedTickFilter === 'pending'
+                      ? 'bg-white text-amber-700 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Needs Quote ({issuedPendingTickCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIssuedTickFilter('quoted')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                    issuedTickFilter === 'quoted'
+                      ? 'bg-white text-emerald-700 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Quote Made ({issuedQuotedTickCount})
+                </button>
+              </div>
+
+              {/* Search */}
+              <div className="relative min-w-[240px]">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={issuedSearchTerm}
+                  onChange={(e) => setIssuedSearchTerm(e.target.value)}
+                  placeholder="Search PreQuote #, DN, customer..."
+                  className="w-full pl-9 pr-8 py-2 text-xs bg-white border border-slate-200 rounded-xl focus:outline-hidden focus:border-purple-500"
+                />
+                {issuedSearchTerm && (
+                  <button
+                    type="button"
+                    onClick={() => setIssuedSearchTerm('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Table */}
+          {filteredIssuedPreQuotes.length === 0 ? (
+            <div className="p-12 text-center text-slate-400">
+              <FileText className="w-10 h-10 mx-auto mb-3 text-slate-200" />
+              <p className="text-sm font-semibold text-slate-700">
+                {issuedPreQuoteGroups.length === 0
+                  ? 'No PreQuotes have been issued yet'
+                  : 'No issued PreQuotes match your filter'}
+              </p>
+              <p className="text-xs text-slate-400 mt-1">
+                {issuedPreQuoteGroups.length === 0
+                  ? 'Switch to the Pre Quote tab to create and approve a repair pre-quote.'
+                  : 'Try clearing your search or switching the filter above.'}
+              </p>
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-50 text-slate-500 uppercase text-[10px] tracking-wider font-bold border-b border-slate-200">
+                    <th className="py-3.5 px-4 pl-6">PreQuote ID</th>
+                    <th className="py-3.5 px-4">Customer &amp; DN #</th>
+                    <th className="py-3.5 px-4">Components</th>
+                    <th className="py-3.5 px-4">Total (Excl / Incl VAT)</th>
+                    <th className="py-3.5 px-4">Quoted By &amp; Date</th>
+                    <th className="py-3.5 px-4">Workshop Stage</th>
+                    <th className="py-3.5 px-4">Quote Made (Software)</th>
+                    <th className="py-3.5 px-4 pr-6 text-right">Document</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-slate-700">
+                  {filteredIssuedPreQuotes.map((group) => {
+                    const isToggling = togglingPreQuoteId === group.preQuoteId;
+                    const isQuotedExternal = Boolean(group.externalQuoteCreated);
+
+                    return (
+                      <tr
+                        key={group.preQuoteId}
+                        className={`transition-colors ${
+                          isQuotedExternal ? 'bg-emerald-50/20 hover:bg-emerald-50/40' : 'hover:bg-purple-50/20'
+                        }`}
+                      >
+                        {/* PreQuote ID */}
+                        <td className="py-3.5 px-4 pl-6 align-top">
+                          <div className="font-mono font-black text-purple-900 text-xs">
+                            {group.preQuoteId}
+                          </div>
+                          <div className="text-[11px] text-slate-400 mt-0.5">
+                            {group.jobs.length} {group.jobs.length === 1 ? 'component' : 'components'}
+                          </div>
+                        </td>
+
+                        {/* Customer & Delivery Note */}
+                        <td className="py-3.5 px-4 align-top">
+                          <div className="font-bold text-slate-800">{group.customerName}</div>
+                          <div className="text-[11px] text-slate-500 font-mono mt-0.5">
+                            DN: {group.deliveryNotes.length > 0 ? group.deliveryNotes.join(', ') : 'N/A'}
+                          </div>
+                        </td>
+
+                        {/* Components */}
+                        <td className="py-3.5 px-4 align-top">
+                          <div className="max-h-20 overflow-y-auto pr-1 space-y-1">
+                            {group.jobs.map((j, i) => (
+                              <div key={j.id || i} className="text-xs text-slate-700 flex items-center gap-1.5 flex-wrap">
+                                <span className="font-mono font-semibold text-slate-900">{j.id}</span>
+                                <span className="text-slate-300">·</span>
+                                <span className="font-semibold">{j.componentType}</span>
+                                {j.modelName && <span className="text-slate-500">({j.modelName})</span>}
+                              </div>
+                            ))}
+                          </div>
+                        </td>
+
+                        {/* Total Cost */}
+                        <td className="py-3.5 px-4 align-top font-mono">
+                          <div className="font-bold text-slate-900">{formatCurrency(group.totalCost)}</div>
+                          <div className="text-[10px] text-slate-400 mt-0.5">
+                            Incl VAT: {formatCurrency(group.totalCost * 1.15)}
+                          </div>
+                        </td>
+
+                        {/* Quoted By & Date */}
+                        <td className="py-3.5 px-4 align-top">
+                          <div className="font-semibold text-slate-800">{group.quotedBy}</div>
+                          <div className="text-[11px] text-slate-400 font-mono mt-0.5">{group.quotedAt || '—'}</div>
+                        </td>
+
+                        {/* Workshop Stage */}
+                        <td className="py-3.5 px-4 align-top text-xs">
+                          {group.hasJobCard ? (
+                            <span className="font-semibold text-emerald-700">
+                              Job Card Issued{group.jobCardNumbers.length > 0 ? ` (${group.jobCardNumbers.join(', ')})` : ''}
+                            </span>
+                          ) : (
+                            <span className="font-semibold text-purple-700">
+                              Pre-Quoted
+                            </span>
+                          )}
+                        </td>
+
+                        {/* Quote Made Checkbox Tick */}
+                        <td className="py-3.5 px-4 align-top">
+                          <button
+                            type="button"
+                            role="checkbox"
+                            aria-checked={isQuotedExternal}
+                            disabled={isToggling}
+                            onClick={() => handleToggleExternalQuoteTick(group)}
+                            title={isQuotedExternal ? 'Click to untick Quote Made' : 'Tick once formal quote has been made on your quoting software'}
+                            className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-bold transition-all cursor-pointer disabled:opacity-60 ${
+                              isQuotedExternal
+                                ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700 shadow-xs'
+                                : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-300'
+                            }`}
+                          >
+                            {isToggling ? (
+                              <RefreshCw className="w-4 h-4 animate-spin shrink-0" />
+                            ) : isQuotedExternal ? (
+                              <CheckSquare className="w-4 h-4 shrink-0" />
+                            ) : (
+                              <Square className="w-4 h-4 text-slate-400 shrink-0" />
+                            )}
+                            <span>{isQuotedExternal ? 'Quote Made' : 'Mark Quote Made'}</span>
+                          </button>
+                          {isQuotedExternal && (group.externalQuoteCreatedBy || group.externalQuoteCreatedAt) && (
+                            <div className="text-[10px] text-emerald-700 mt-1 font-medium">
+                              {[group.externalQuoteCreatedBy, group.externalQuoteCreatedAt].filter(Boolean).join(' · ')}
+                            </div>
+                          )}
+                        </td>
+
+                        {/* Document Edit / View / Print */}
+                        <td className="py-3.5 px-4 pr-6 align-top text-right">
+                          <div className="inline-flex items-center gap-1.5 justify-end">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedIssuedGroupForEdit(group)}
+                              className="inline-flex items-center gap-1 font-bold text-amber-800 hover:text-amber-950 bg-amber-50 hover:bg-amber-100 px-2.5 py-1.5 rounded-xl border border-amber-200 transition-all cursor-pointer text-[11px]"
+                              title="Edit Pre-Quote Pricing & Steps"
+                            >
+                              <Edit2 className="w-3.5 h-3.5 text-amber-700" />
+                              <span>Edit</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setSelectedIssuedGroupForDoc(group)}
+                              className="inline-flex items-center gap-1 font-bold text-slate-700 hover:text-slate-900 bg-slate-100 hover:bg-slate-200 px-2.5 py-1.5 rounded-xl border border-slate-300 transition-all cursor-pointer text-[11px]"
+                              title="View / Print PreQuote Sheet"
+                            >
+                              <Eye className="w-3.5 h-3.5 text-slate-600" />
+                              <span>View</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setSelectedIssuedGroupForDoc(group)}
+                              className="inline-flex items-center gap-1 font-bold text-purple-800 hover:text-purple-900 bg-purple-50 hover:bg-purple-100 px-2.5 py-1.5 rounded-xl border border-purple-200 transition-all cursor-pointer text-[11px]"
+                              title="Print PreQuote Sheet"
+                            >
+                              <Printer className="w-3.5 h-3.5 text-purple-600" />
+                              <span>Print</span>
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* PreQuote Sheet View / Print Modal */}
+      {selectedIssuedGroupForDoc && (
+        <PreQuoteDocumentModal
+          group={selectedIssuedGroupForDoc}
+          onClose={() => setSelectedIssuedGroupForDoc(null)}
+        />
+      )}
+
+      {/* Edit PreQuote Modal */}
+      {selectedIssuedGroupForEdit && (
+        <EditPreQuoteModal
+          group={selectedIssuedGroupForEdit}
+          allJobs={jobs}
+          componentsList={componentsList}
+          currentUser={currentUser}
+          onUpdateJob={onUpdateJob}
+          onClose={() => setSelectedIssuedGroupForEdit(null)}
+        />
+      )}
       {/* POPUP MODAL: SEARCH & LINK JOBS FROM OTHER DELIVERIES */}
       {isLinkModalOpen && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-fade-in">

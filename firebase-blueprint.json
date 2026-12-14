@@ -125,6 +125,7 @@
         "preQuoteDetails": {
           "type": "object",
           "properties": {
+            "preQuoteId": { "type": "string" },
             "steps": {
               "type": "array",
               "items": {
@@ -132,13 +133,17 @@
                 "properties": {
                   "stepName": { "type": "string" },
                   "price": { "type": "number" },
+                  "quantity": { "type": "number" },
                   "isCustom": { "type": "boolean" }
                 }
               }
             },
             "totalCost": { "type": "number" },
             "quotedAt": { "type": "string" },
-            "quotedBy": { "type": "string" }
+            "quotedBy": { "type": "string" },
+            "externalQuoteCreated": { "type": "boolean" },
+            "externalQuoteCreatedAt": { "type": "string" },
+            "externalQuoteCreatedBy": { "type": "string" }
           }
         },
         "jobCardDetails": {

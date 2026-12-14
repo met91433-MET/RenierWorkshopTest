@@ -17,6 +17,7 @@ import {
   deleteWorksheetEntry, 
   subscribeWorksheetEntries 
 } from '../dbService';
+import { filterStepsForJob, stripJobPrefixFromStepName } from '../utils/preQuoteHelpers';
 import { 
   Clock, 
   BookOpen, 
@@ -293,18 +294,13 @@ export default function WorksheetDashboardView({
   const selectedJobSteps = useMemo(() => {
     if (!selectedJobCardInfo?.job) return [];
     const j = selectedJobCardInfo.job;
-    const prefix = `${j.id} - `;
-    const steps = j.preQuoteDetails?.steps || [];
+    const steps = filterStepsForJob(j.preQuoteDetails?.steps, j.id, jobs);
     
     const stepList: string[] = [];
     const seen = new Set<string>();
 
     steps.forEach((s) => {
-      if (!s.stepName) return;
-      let clean = s.stepName.trim();
-      if (clean.startsWith(prefix)) {
-        clean = clean.substring(prefix.length).trim();
-      }
+      const clean = stripJobPrefixFromStepName(s.stepName || '', j.id);
       if (clean && !seen.has(clean.toLowerCase())) {
         seen.add(clean.toLowerCase());
         stepList.push(clean);
@@ -312,7 +308,7 @@ export default function WorksheetDashboardView({
     });
 
     return stepList;
-  }, [selectedJobCardInfo]);
+  }, [selectedJobCardInfo, jobs]);
 
   // All distinct operations for table filtering
   const availableFilterOperations = useMemo(() => {
@@ -321,13 +317,8 @@ export default function WorksheetDashboardView({
       if (e.operation) set.add(e.operation.trim());
     });
     jobs.forEach((j) => {
-      const prefix = `${j.id} - `;
-      j.preQuoteDetails?.steps?.forEach((s) => {
-        if (!s.stepName) return;
-        let clean = s.stepName.trim();
-        if (clean.startsWith(prefix)) {
-          clean = clean.substring(prefix.length).trim();
-        }
+      filterStepsForJob(j.preQuoteDetails?.steps, j.id, jobs).forEach((s) => {
+        const clean = stripJobPrefixFromStepName(s.stepName || '', j.id);
         if (clean) set.add(clean);
       });
     });
@@ -349,16 +340,11 @@ export default function WorksheetDashboardView({
     if (!target?.job) {
       setOperationInput('');
     } else {
-      const prefix = `${target.job.id} - `;
-      const steps = target.job.preQuoteDetails?.steps || [];
+      const steps = filterStepsForJob(target.job.preQuoteDetails?.steps, target.job.id, jobs);
       const stepNames: string[] = [];
       const seen = new Set<string>();
       steps.forEach((s) => {
-        if (!s.stepName) return;
-        let clean = s.stepName.trim();
-        if (clean.startsWith(prefix)) {
-          clean = clean.substring(prefix.length).trim();
-        }
+        const clean = stripJobPrefixFromStepName(s.stepName || '', target.job.id);
         if (clean && !seen.has(clean.toLowerCase())) {
           seen.add(clean.toLowerCase());
           stepNames.push(clean);
